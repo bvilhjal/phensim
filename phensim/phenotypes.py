@@ -485,8 +485,9 @@ def simulate_correlated_traits(
     Za = _standardize_cols(G, causal)
     qa, _ = _scaled_score(Za, rng.normal(size=causal.size), 1.0)
     qb, _ = _scaled_score(Za, rng.normal(size=causal.size), 1.0)
-    correlated_bg = rg * shared + np.sqrt(1 - rg**2) * idio
-    correlated_qtl = rg * qa + np.sqrt(1 - rg**2) * qb
+    independent_scale = np.sqrt(1 - rg**2)
+    correlated_bg = rg * shared + independent_scale * idio
+    correlated_qtl = rg * qa + independent_scale * qb
 
     g_a = np.sqrt(h2_a * 0.5) * (shared + qa)
     g_b = np.sqrt(h2_b * 0.5) * (correlated_bg + correlated_qtl)

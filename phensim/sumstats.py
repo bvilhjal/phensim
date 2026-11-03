@@ -101,8 +101,10 @@ def _as_blocks(blocks: Sequence[Block]) -> list:
     return normalized
 
 
-def _chol(R: np.ndarray) -> np.ndarray:
-    """A covariance factor: Cholesky for PD, eigenfactor for singular PSD.
+def _covariance_factor(R: np.ndarray) -> np.ndarray:
+    """A right covariance factor ``F`` with ``F F' = R``.
+
+    Use Cholesky for PD and an eigenfactor for singular PSD.
 
     Negative eigenvalues beyond floating-point roundoff are errors: float64
     algorithmic error, or the input's own rounding (``k * eps``) when it is
@@ -160,7 +162,7 @@ def _consumer_blocks(blocks: Sequence[Block]):
 def prepare_blocks(blocks: Sequence[Block]) -> _PreparedBlocks:
     """Validate LD blocks once and snapshot them with their factors.
 
-    The same ``_as_blocks`` coverage/shape checks and ``_chol`` PSD
+    The same ``_as_blocks`` coverage/shape checks and ``_covariance_factor`` PSD
     factorization every block consumer performs, done up front. All
     block consumers accept the result and skip their own validation and
     factorization; raw ``(R, ix)`` lists keep working on every call.
@@ -170,7 +172,7 @@ def prepare_blocks(blocks: Sequence[Block]) -> _PreparedBlocks:
         return blocks
     entries = []
     for R, ix in _as_blocks(blocks):
-        factor = _chol(R)                          # at the input precision
+        factor = _covariance_factor(R)             # at the input precision
         R = np.array(R, dtype=np.float64)          # snapshot, not a view
         ix = np.array(ix)                          # same integer dtype
         R.flags.writeable = False
@@ -203,7 +205,7 @@ def simulate_gaussian_individuals(
     rng = np.random.default_rng(seed)
     x = np.empty((n, m))
     for R, ix, factor in entries:
-        factor = _chol(R) if factor is None else factor
+        factor = _covariance_factor(R) if factor is None else factor
         x[:, ix] = rng.standard_normal((n, factor.shape[1])) @ factor.T
     return x
 
@@ -294,7 +296,7 @@ def simulate_effects(
     # prepared factors already prove them and are not retained here.
     for R, _ix, factor in entries:
         if factor is None:
-            _chol(R)
+            _covariance_factor(R)
     rng = np.random.default_rng(seed)
     beta = np.zeros(m)
     if architecture in ("sparse", "equal"):
@@ -388,7 +390,7 @@ def simulate_effects_pair(
     entries, m = _consumer_blocks(blocks)
     for R, _ix, factor in entries:
         if factor is None:
-            _chol(R)  # the h2 scaling needs valid PSD blocks
+            _covariance_factor(R)  # the h2 scaling needs valid PSD blocks
     if abs(rho) < 1:
         L = np.linalg.cholesky([[1.0, rho], [rho, 1.0]])
     else:
@@ -478,7 +480,7 @@ def _noise_factor(R, factor, jitter, supplied):
             return np.linalg.cholesky(np.asarray(R, np.float64) + jitter * np.eye(R.shape[0]))
         except np.linalg.LinAlgError:
             raise ValueError("LD + jitter * I must be positive definite") from None
-    return _chol(R) if factor is None else factor
+    return _covariance_factor(R) if factor is None else factor
 
 
 def simulate_sumstats(

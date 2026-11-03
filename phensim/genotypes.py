@@ -40,6 +40,11 @@ def _finite_scalar(name: str, value) -> float:
     return v
 
 
+def _ar1_innovation_sd(rho):
+    """AR(1) innovation SD, for scalar or per-population correlations."""
+    return np.sqrt(1.0 - rho * rho)
+
+
 def _maf_scalar(value) -> float:
     """A minor allele frequency in [0, 0.5] (endpoints valid)."""
     maf = _finite_scalar("maf", value)
@@ -279,7 +284,7 @@ def simulate_ar1_blocks(
             or np.any((maf < 0) | (maf > 1))):
         raise ValueError("maf must be scalar or a finite length-m vector in [0, 1]")
     rng = np.random.default_rng(seed)
-    innovation_sd = np.sqrt(1.0 - rho * rho)
+    innovation_sd = _ar1_innovation_sd(rho)
     G = np.empty((n, 2, m) if phased else (n, m), dtype=np.int8)
     blocks = []
     col = 0

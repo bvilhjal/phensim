@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Clarified the general LD covariance-factor helper, shared the AR(1)
+  innovation-SD definition between population simulators, and removed a
+  repeated correlated-trait calculation. Added direct PD/singular factor
+  coverage; public APIs and seeded outputs are unchanged.
+
 ## [1.0.2] - 2026-10-30
 
 ### Changed

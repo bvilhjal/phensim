@@ -34,6 +34,13 @@ def _assert_same_blocks(raw_out, prepared_out):
         np.testing.assert_array_equal(raw_out, prepared_out)
 
 
+def test_covariance_factor_reconstructs_pd_and_singular_ld():
+    for R, _ix in _ld_blocks():
+        factor = ss._covariance_factor(R)
+        np.testing.assert_allclose(factor @ factor.T, R,
+                                   rtol=1e-12, atol=1e-12)
+
+
 def test_prepare_blocks_raw_and_prepared_outputs_identical():
     blocks = _ld_blocks()
     prepared = ss.prepare_blocks(blocks)
@@ -83,14 +90,14 @@ def test_raw_consumers_do_not_prepare_and_factor_per_block(monkeypatch):
         raise AssertionError("raw calls must not go through prepare_blocks")
 
     monkeypatch.setattr(ss, "prepare_blocks", boom)
-    real_chol = ss._chol
+    real_factor = ss._covariance_factor
     calls = []
 
     def spy(R):
         calls.append(1)
-        return real_chol(R)
+        return real_factor(R)
 
-    monkeypatch.setattr(ss, "_chol", spy)
+    monkeypatch.setattr(ss, "_covariance_factor", spy)
     beta = np.zeros(7)
     for consume in (
             lambda: ss.simulate_effects(blocks, architecture="polygenic",
@@ -107,16 +114,16 @@ def test_raw_consumers_do_not_prepare_and_factor_per_block(monkeypatch):
 def test_sumstats_does_not_retain_raw_factors(monkeypatch):
     blocks = [(np.eye(2), np.array([0, 1])), (np.eye(2), np.array([2, 3])),
               (np.eye(2), np.array([4, 5]))]
-    real_chol = ss._chol
+    real_factor = ss._covariance_factor
     refs, live_at_call = [], []
 
     def spy(R):
         live_at_call.append(sum(r() is not None for r in refs))
-        factor = real_chol(R)
+        factor = real_factor(R)
         refs.append(weakref.ref(factor))
         return factor
 
-    monkeypatch.setattr(ss, "_chol", spy)
+    monkeypatch.setattr(ss, "_covariance_factor", spy)
     ss.simulate_sumstats(np.zeros(6), blocks, 100, seed=1)
     assert all(count <= 1 for count in live_at_call)  # factors not pooled
     assert all(r() is None for r in refs)  # none retained after return
@@ -129,7 +136,7 @@ def test_prepared_blocks_skip_revalidation(monkeypatch):
         raise AssertionError("prepared input must not be re-validated")
 
     monkeypatch.setattr(ss, "_as_blocks", boom)
-    monkeypatch.setattr(ss, "_chol", boom)
+    monkeypatch.setattr(ss, "_covariance_factor", boom)
     beta = np.zeros(prepared.m)
     ss.simulate_effects(prepared, architecture="polygenic", seed=1)
     ss.simulate_sumstats(beta, prepared, 100, seed=1)

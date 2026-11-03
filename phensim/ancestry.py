@@ -23,6 +23,7 @@ import numpy as np
 from phensim._common import norm_isf
 # Sibling caches hash genotypes.py, so this module only reads from it.
 from phensim.genotypes import (
+    _ar1_innovation_sd,
     _coalescent_params,
     _drift_freqs,
     _finite_scalar,
@@ -246,7 +247,7 @@ def simulate_admixed(
     gap, start = _genetic_map(cm, chromosome, m)
     p_junction = np.where(start, 1.0, -np.expm1(-generations * gap / 100.0))
     thr = norm_isf(f, clip=False)
-    innovation = np.sqrt(1.0 - rho * rho)
+    innovation = _ar1_innovation_sd(rho)
     # Two haplotypes per person, adjacent rows; ancestry cut points per row.
     cumulative = np.cumsum(alpha, axis=1)
     # The terminal cumulative mass is exactly one, including trailing zeros.
