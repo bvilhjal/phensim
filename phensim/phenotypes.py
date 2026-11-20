@@ -112,6 +112,28 @@ def _trait_kinship(K, n: int) -> np.ndarray:
     return K
 
 
+def _psd_spectrum(lam) -> np.ndarray:
+    """A supplied kinship's eigenvalues with negative parts set to zero.
+
+    Negative eigenvalues within roundoff of the spectrum's scale are clipped
+    silently. Larger ones warn, because the background covariance is then
+    the positive-semidefinite part of K rather than K. A K with no positive
+    eigenvalue raises: the background would vanish.
+    """
+    lam = np.asarray(lam)
+    eps = np.finfo(lam.dtype if np.issubdtype(lam.dtype, np.floating) else np.float64).eps
+    tol = lam.size * 64 * eps * max(1.0, float(np.abs(lam).max()))
+    if not lam[-1] > tol:
+        raise ValueError(
+            "K has no positive eigenvalue; a supplied kinship must be positive semidefinite")
+    if lam[0] < -tol:
+        warnings.warn(
+            f"K is not positive semidefinite (smallest eigenvalue {float(lam[0]):.3g}); "
+            "its negative eigenvalues are set to zero, so the background covariance "
+            "is the positive-semidefinite part of K", UserWarning, stacklevel=4)
+    return np.maximum(lam, 0.0)
+
+
 def _background_factor(G: np.ndarray):
     """Matrix-free factor of the EMMAX-scaled GRM: ``(Z, a, b)`` with
     ``F F' = K`` for ``F = [a Z, b 1]``.
@@ -197,7 +219,9 @@ def simulate_trait(
     while a supplied ``K`` must be finite and symmetric and is drawn
     through its eigendecomposition without rescaling. For positive-semidefinite
     K, a mean diagonal of one makes the average marginal background variance
-    equal to its h2 allocation; scaling K scales that variance. Component variances target h2;
+    equal to its h2 allocation; scaling K scales that variance. Negative
+    eigenvalues beyond roundoff warn and are set to zero, and a K with no
+    positive eigenvalue raises. Component variances target h2;
     finite-sample variances and covariances need not give an exactly
     realized heritability. G must be complete. With ``K=None``, setting
     ``genotype_block_size`` bounds the float64 working matrix to that many
@@ -264,7 +288,7 @@ def _simulate_trait(
             if eigendecomposition is None:
                 eigendecomposition = np.linalg.eigh(K)
             lam, U = eigendecomposition
-            lam = np.maximum(lam, 0.0)
+            lam = _psd_spectrum(lam)
             u = U @ (np.sqrt(lam * h2_bg) * rng.standard_normal(n))
 
     causal = _causal_indices(Gd, n_causal, causal, rng)

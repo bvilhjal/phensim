@@ -1,5 +1,7 @@
 """Matrix-free genetic background and its covariance."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -119,6 +121,35 @@ def test_supplied_k_draw_matches_manual_eigh_oracle(dtype):
     lam = np.maximum(lam, 0.0)
     u = U @ (np.sqrt(lam * 0.3) * rng.standard_normal(60))
     np.testing.assert_array_equal(tr["u"], u)
+
+
+def test_supplied_k_negative_spectrum_warns_or_raises():
+    G = phensim.simulate_independent(60, 300, seed=3)
+    K = grm(G)
+    lam, U = np.linalg.eigh(K)
+    # Roundoff-level negatives (a rank-deficient Gram) stay silent.
+    direction = U[:, -1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        phensim.simulate_trait(G, h2=0.5, architecture="infinitesimal",
+                               K=np.outer(direction, direction), seed=1)
+    # A material negative eigenvalue is clipped with a warning, and the draw
+    # is the one through the clipped spectrum.
+    indefinite = (U * np.r_[-0.5, lam[1:]]) @ U.T
+    indefinite = (indefinite + indefinite.T) / 2
+    with pytest.warns(UserWarning, match="not positive semidefinite"):
+        tr = phensim.simulate_trait(G, h2=0.5, architecture="infinitesimal",
+                                    K=indefinite, seed=2)
+    lam2, U2 = np.linalg.eigh(indefinite)
+    u = U2 @ (np.sqrt(np.maximum(lam2, 0.0) * 0.5)
+              * np.random.default_rng(2).standard_normal(60))
+    np.testing.assert_array_equal(tr["u"], u)
+    # No positive eigenvalue: the background would vanish, so refuse it.
+    for K_bad in (-K, np.zeros((60, 60))):
+        with pytest.raises(ValueError, match="no positive eigenvalue"):
+            phensim.simulate_trait(G, h2=0.5, architecture="mixed", K=K_bad, seed=3)
+    # Without a background the kinship is never decomposed.
+    phensim.simulate_trait(G, h2=0.5, architecture="qtl", K=-K, seed=4)
 
 
 def test_supplied_k_must_be_finite_symmetric_square():

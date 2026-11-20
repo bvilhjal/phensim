@@ -125,6 +125,21 @@ def _plink_sample_ids(sample_ids, n: int) -> list:
     return out
 
 
+def _plink_variant_ids(chrom: list, pos) -> list:
+    """``sim_<chr>_<pos>``; the k-th repeat of a position gets ``_<k>``.
+
+    Chromosome tokens and positions contain no underscore, so a suffixed id
+    can never equal an unsuffixed one: every id is unique.
+    """
+    seen = {}
+    ids = []
+    for c, p in zip(chrom, pos):
+        base = f"sim_{c}_{p}"
+        k = seen[base] = seen.get(base, 0) + 1
+        ids.append(base if k == 1 else f"{base}_{k}")
+    return ids
+
+
 def _encode_bed(missing, G, n: int, m: int) -> bytes:
     """SNP-major BED payload: 2-bit codes 00/01/10/11 packed little-endian.
 
@@ -168,7 +183,10 @@ def write_plink(
     be represented by PLINK 1 binary hard calls. Chromosomes may be
     nonnegative integer codes (including 0) or the standard X/Y/XY/MT
     labels; positions are nonnegative integral base-pair values (0 is
-    the PLINK "unknown" position). All genotype and metadata validation
+    the PLINK "unknown" position). Variant ids are ``sim_<chr>_<pos>``;
+    the second and later variants at the same chromosome and position get
+    ``_2``, ``_3``, ... appended, so ids stay unique for ``--extract`` and
+    ``--score``. All genotype and metadata validation
     completes before any output file is opened.
     Encoding is tiled by variants: ``block_size`` defaults to at most
     256 columns and about one million calls per tile. This also supports
@@ -189,8 +207,8 @@ def write_plink(
         for s in sids:
             fh.write(f"0 {s} 0 0 0 -9\n")
     with open(f"{prefix}.bim", "w") as fh:
-        for c, p in zip(chrom, pos):
-            fh.write(f"{c} sim_{c}_{p} 0 {p} A G\n")
+        for c, vid, p in zip(chrom, _plink_variant_ids(chrom, pos), pos):
+            fh.write(f"{c} {vid} 0 {p} A G\n")
     with open(f"{prefix}.bed", "wb") as fh:
         fh.write(_BED_MAGIC)
         for start in range(0, m, block_size):

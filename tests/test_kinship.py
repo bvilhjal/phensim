@@ -32,6 +32,18 @@ def test_ibs_kinship_skips_missing():
     assert 0 <= K[0, 1] <= 1
 
 
+@pytest.mark.parametrize("bad", [0.5, 1.999, 3.0])
+def test_ibs_kinship_rejects_non_hard_calls(bad):
+    # A fractional dosage matches no genotype class, so identical people
+    # would score 0; refuse it rather than return that.
+    G = _sim_G(n=6, m=10).astype(float)
+    G[2, 3] = bad
+    with pytest.raises(ValueError, match="hard calls"):
+        ibs_kinship(G)
+    G[2, 3] = np.nan  # missing is still fine
+    assert np.isfinite(ibs_kinship(G, scale=False)).all()
+
+
 def test_windowed_kinships_partition():
     G = _sim_G(n=60, m=400)
     windows = list(windowed_kinships(G, 100, 100, scale=False))

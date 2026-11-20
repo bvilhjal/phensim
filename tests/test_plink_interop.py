@@ -193,3 +193,13 @@ def test_write_plink_accepts_labels_and_integral_floats(tmp_path):
     assert [row[3] for row in bim] == ["0", "5", "9", "12"]
     fam = [line.split() for line in (tmp_path / "labels.fam").read_text().splitlines()]
     assert [row[1] for row in fam] == ["s1", "s2", "s3", "s4"]
+
+
+def test_write_plink_variant_ids_are_unique_at_repeated_positions(tmp_path):
+    G = np.tile(np.array([0, 1, 2, 0, 1, 2]), (4, 1))
+    phensim.write_plink(G, str(tmp_path / "dup"), chromosome=[1, 1, 1, 2, 2, "1"],
+                        position=[5, 5, 7, 5, 5, 5])
+    rows = [line.split() for line in (tmp_path / "dup.bim").read_text().splitlines()]
+    assert [row[1] for row in rows] == [
+        "sim_1_5", "sim_1_5_2", "sim_1_7", "sim_2_5", "sim_2_5_2", "sim_1_5_3"]
+    assert [row[3] for row in rows] == ["5", "5", "7", "5", "5", "5"]

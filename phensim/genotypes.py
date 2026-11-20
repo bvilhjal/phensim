@@ -456,7 +456,7 @@ def simulate_coalescent(
     recomb_rate: float = 1e-8,
     mut_rate: float = 1e-8,
     min_maf: float = 0.01,
-    seed: Union[int, None] = None,
+    seed: Union[int, np.random.Generator, None] = None,
     backend: str = "auto",
 ):
     """Coalescent genotypes with recombination-driven LD.
@@ -474,6 +474,8 @@ def simulate_coalescent(
     pure-Python built-in). Returns ``(G, blocks)`` with ``G`` int8
     ``(n, m')`` sample-major dosages and ``blocks`` contiguous index
     arrays; ``m'`` is ``m`` rounded down to a multiple of ``block_size``.
+    ``seed`` seeds a NumPy generator that draws each replicate's backend
+    seed, so it may be any NumPy seed, 0 and a ``Generator`` included.
     """
     n = _positive_int("n", n)
     m = _positive_int("m", m)
@@ -535,8 +537,9 @@ def simulate_by_mutation_rate(
     SNP-count target, coupling LD extent to SNP count), the segment
     length and recombination rate here fix the LD structure and the
     mutation rate controls how many variants sit on it. With a fixed
-    seed the genealogy is identical across mutation rates, so raising
-    the rate is the same chromosome with more discovered variants.
+    seed the genealogy is identical across mutation rates, but the
+    mutations are redrawn at each rate: a higher rate gives more variants
+    on the same genealogy, not a superset of a lower rate's variants.
     Returns ``G`` int8 ``(n, k)``; ``k`` emerges from the rate. Columns
     are in physical order, so contiguous slices are contiguous LD.
     Dosages count the derived allele without random flips; ``min_maf``

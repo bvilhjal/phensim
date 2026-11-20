@@ -293,7 +293,7 @@ def simulate_split_coalescent(
     recomb_rate: float = 1e-8,
     mut_rate: float = 1e-8,
     min_maf: float = 0.01,
-    seed: Union[int, None] = None,
+    seed: Union[int, np.random.Generator, None] = None,
 ):
     """Coalescent genotypes for K populations split from one ancestor (msprime).
 
@@ -310,7 +310,9 @@ def simulate_split_coalescent(
     As in :func:`simulate_coalescent`, the segment grows until at least
     ``m`` SNPs have pooled minor-allele frequency above ``min_maf``; the
     first ``m'`` (``m`` rounded down to a multiple of ``block_size``) are
-    kept as contiguous blocks. Dosages count the derived allele.
+    kept as contiguous blocks. Dosages count the derived allele. ``seed``
+    seeds a NumPy generator that draws each replicate's msprime seed, so it
+    may be any NumPy seed, 0 and a ``Generator`` included.
 
     Returns a dict with ``G`` int8 ``(N, m')``, ``population`` (row labels
     ``0..K-1``, and ``K`` for admixed rows, which come last), ``positions``

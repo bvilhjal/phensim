@@ -133,7 +133,7 @@ standardization), `ibs_kinship`, exact leave-one-chromosome-out
 - [docs/hapnest.md](docs/hapnest.md): large reference-based cohorts, mutation
   ages, model boundaries, and speed/memory controls.
 - [report/phensim_report.pdf](report/phensim_report.pdf): the technical
-  report, with current API contracts and historical dev1 measurements:
+  report, with the API contracts and measurements of the version it names:
   targets versus realized, built-in coalescent versus msprime, null
   calibration and indicative costs. From the repo root, compile it with
   `tectonic report/phensim_report.tex`. To refresh the measurements first,
@@ -231,7 +231,7 @@ you used:
                   simulation for statistical genetics},
   author       = {{The phensim authors}},
   year         = {2026},
-  howpublished = {Version 1.0.1 technical report; source code version 1.0.2},
+  howpublished = {Version 1.0.3 technical report and source code},
   url          = {https://github.com/bvilhjal/phensim}
 }
 ```

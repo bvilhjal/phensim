@@ -2,9 +2,8 @@
 
 This reference defines the models, algorithms and numerical conventions.
 See [guide.md](guide.md) for examples and `report/phensim_report.pdf` for
-measured validation and costs. The report's measurements retain their
-labeled dev1 provenance; they were not rerun after later implementation
-changes.
+measured validation and costs; the report records the version and revision
+its measurements were taken at.
 
 ## Conventions
 
@@ -16,7 +15,12 @@ changes.
 - LD is a list of dense `(R, ix)` blocks that tile `0..m-1` exactly once,
   in any order. Blocks are consumed in list order, one RNG draw per block.
 - `seed` is an integer, `None`, or a `numpy.random.Generator`; a Generator
-  continues its stream, so composed simulations stay reproducible.
+  continues its stream, so composed simulations stay reproducible. Two
+  coalescent functions take integer seeds only, because the seed is the
+  genealogy's identity: `simulate_by_mutation_rate` (`[1, 2**31)`, the range
+  both backends honour) and `simulate_genome` (`[0, 2**31)`).
+  `simulate_coalescent` and `simulate_split_coalescent` draw replicate seeds
+  from a NumPy generator and accept any NumPy seed.
 
 ## Genotype models
 
@@ -56,8 +60,9 @@ them into contiguous blocks of `block_size`, dropping any partial final block.
 $\max(1, m/1200)$ Mb long; each retry multiplies it by 1.8, with a fresh
 replicate seed, for up to 7 tries. `simulate_by_mutation_rate` fixes the
 segment instead. The seed fixes the genealogy and `mut_rate` sets the
-density, so the same seed at a higher rate gives the same chromosome with
-more variants.
+density, so the same seed at a higher rate gives more variants on the same
+genealogy. The mutations are redrawn at each rate, so a lower rate's
+variants are not a subset of a higher rate's.
 Both coalescent APIs count the derived allele without random flips. The
 MAF filter uses the smaller of the derived and ancestral frequencies;
 the retained dosages can therefore count either the minor or major allele.
@@ -179,7 +184,10 @@ the same way into a window and its complement. A complement with no varying
 called columns returns exact zero with `scale=False` and raises with scaling;
 subtraction roundoff must not supply a diagonal scale.
 `ibs_kinship` is the per-pair fraction of identical called
-genotypes.
+genotypes; called values must be hard calls 0, 1 or 2. Its EMMAX-scaled
+form is not a Gram matrix and is generally indefinite (with `m` not much
+larger than `n`, eigenvalues well below zero), so use `grm` as a
+trait-simulation kinship.
 
 ## Phenotype models
 
@@ -196,7 +204,10 @@ It factors as $K = FF^\top$ with $F = [\sqrt{(n-1)/S}\,Z,\ \mathbf{1}/\sqrt{n}]$
 So $u = \sigma(\sqrt{(n-1)/S}\,Zw + c/\sqrt{n})$ with $m+1$ standard
 normals: no $n \times n$ matrix and no eigendecomposition. A supplied $K$
 is drawn through its eigendecomposition, with negative eigenvalues set to
-zero. No rescaling is applied to a supplied positive-semidefinite $K$:
+zero. Negative eigenvalues within roundoff, `n * 64 eps * max(1, max|lambda|)`,
+are clipped silently. Larger ones warn, because the draw then has the
+covariance of the positive-semidefinite part of $K$, not $K$. A $K$ with no
+positive eigenvalue raises. No rescaling is applied to a supplied positive-semidefinite $K$:
 mean diagonal one gives average marginal background variance $\sigma^2$.
 Multiplying $K$ by three multiplies this variance by three; realized
 sample variance still varies from draw to draw.
@@ -348,8 +359,10 @@ Mendelian draws remain valid for such acyclic pedigrees.
 `write_plink` writes SNP-major BED. The 2-bit codes are 00 for homozygous
 allele 1, 10 for heterozygous, 11 for homozygous allele 2 and 01 for
 missing, packed little-endian four samples per byte with zero-padded final
-bytes. The BIM alleles are `A G`, and the dosage counts `G`. Every check
-runs before any file is opened.
+bytes. The BIM alleles are `A G`, and the dosage counts `G`. Variant IDs are
+`sim_<chr>_<pos>`; the second and later variants at the same chromosome and
+position get `_2`, `_3`, ... appended, so IDs are unique. Every check runs
+before any file is opened.
 PLINK 1.9 [`--score`](https://www.cog-genomics.org/plink/1.9/score) counts the
 allele named in its score file, so use G for these dosages. `--recode A`
 counts A1, which may change when PLINK loads the data. To reproduce G

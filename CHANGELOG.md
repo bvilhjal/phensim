@@ -6,12 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-11-20
+
+Seeded simulator outputs are unchanged.
+
+### Fixed
+
+- `write_plink` gives every variant a unique ID: the second and later
+  variants at one chromosome and position get `_2`, `_3`, ... appended.
+  They previously shared `sim_<chr>_<pos>`, which PLINK's `--extract` and
+  `--score` cannot tell apart.
+- `ibs_kinship` rejects called values other than 0, 1 and 2. A fractional
+  dosage matched no genotype class, so identical individuals scored 0.
+- `simulate_trait` and the traits built on it warn when a supplied `K` has
+  negative eigenvalues beyond roundoff, which are set to zero, and raise
+  when `K` has no positive eigenvalue. A negated GRM previously gave an
+  all-zero background without notice.
+
 ### Changed
 
 - Clarified the general LD covariance-factor helper, shared the AR(1)
   innovation-SD definition between population simulators, and removed a
   repeated correlated-trait calculation. Added direct PD/singular factor
-  coverage; public APIs and seeded outputs are unchanged.
+  coverage; public APIs are unchanged.
+- CI and the package classifiers cover Python 3.14.
+- Documented the seed contracts of the coalescent functions, that
+  `simulate_by_mutation_rate` redraws mutations at each rate (a higher rate
+  does not add to a lower rate's variants), that the scaled `ibs_kinship`
+  is indefinite, and the PLINK variant IDs.
+- Regenerated the technical report's measurements at this version; they
+  were the 1.0.0.dev1 snapshot.
 
 ## [1.0.2] - 2026-10-30
 

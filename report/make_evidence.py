@@ -1,10 +1,13 @@
 """Regenerate the measured evidence behind report/phensim_report.tex.
 
-    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python report/make_evidence.py
+    OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+        VECLIB_MAXIMUM_THREADS=1 python report/make_evidence.py
 
 Writes report/evidence.json, report/tables/*.tex and report/figures/*.pdf.
 Every draw is seeded; timings are wall-clock medians on the recording
-machine and indicative only (the load average is recorded with them).
+machine and indicative only (the load average and the thread variables are
+recorded with them). VECLIB_MAXIMUM_THREADS pins Apple Accelerate, which
+ignores the other three.
 """
 
 from __future__ import annotations
@@ -382,7 +385,9 @@ def main():
         numba=numba.__version__, msprime=msprime.__version__, python=platform.python_version(),
         machine=f"{platform.system()} {platform.machine()}",
         load_average=os.getloadavg()[0], seconds=round(time.time() - t0, 1),
-        blas_threads=os.environ.get("OPENBLAS_NUM_THREADS"))
+        thread_env={k: os.environ.get(k) for k in (
+            "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS")})
     (HERE / "evidence.json").write_text(json.dumps(EVIDENCE, indent=1, default=float) + "\n")
     write_macros(json.loads((HERE / "evidence.json").read_text()))
     print(json.dumps(EVIDENCE["provenance"]))

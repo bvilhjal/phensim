@@ -16,9 +16,8 @@ The LDpred3-family packages (ldpred3, bipred, gwfm, g2gfun and multipgs)
 re-export phensim's genotype simulators in their benchmarks. The
 summary-statistic functions reproduce the older sibling implementations bit
 for bit. See [technical.md](technical.md) for the models and
-`report/phensim_report.pdf` for validation measurements. The report's
-measurements are from its labeled dev1 snapshot; its API descriptions also
-cover later additions.
+`report/phensim_report.pdf` for validation measurements, with the version
+and revision they were taken at.
 
 ```sh
 pip install "phensim[fast,msprime]"      # PyPI; fast = Numba, msprime = second backend
@@ -195,7 +194,10 @@ The architectures are:
 - `qtl`: all of h2 from the QTLs.
 
 The background is drawn from the same scaled GRM a mixed model would fit.
-Without a supplied `K` this needs no `n x n` matrix (see technical.md).
+Without a supplied `K` this needs no `n x n` matrix (see technical.md). A
+supplied `K` should be positive semidefinite, such as `grm(G)` or a pedigree
+`A`; negative eigenvalues beyond roundoff are set to zero with a warning. The
+scaled `ibs_kinship` is indefinite, so it is not suitable here.
 `simulate_confounded_trait` adds a population-structure axis, and
 `simulate_gxe_trait` adds genotype-by-environment variance. Liability-scale
 conversions follow Lee et al. (2011). `h2_liability` warns unless you pass the
@@ -263,16 +265,20 @@ phensim.write_plink(G, "sim/cohort", chromosome=chrom, position=pos, sample_ids=
 ```
 
 Negative values and NaN are written as missing. Fractional dosages are
-rejected, because PLINK 1 stores hard calls. Every check runs before any
-file is opened.
+rejected, because PLINK 1 stores hard calls. Variant IDs are
+`sim_<chr>_<pos>`, with `_2`, `_3`, ... added to repeated positions so every ID
+is unique. Every check runs before any file is opened.
 
 ## Reproducibility
 
-- Every function takes `seed`: an integer, or a `numpy.random.Generator`
-  whose stream continues across calls.
-- Coalescent seeds must be integers in `[1, 2**31)`. The built-in kernel
-  would otherwise alias large seeds. `simulate_genome`'s seed may be 0,
-  since its chromosome seeds start at 1.
+- Every simulator takes `seed`: an integer, `None`, or a
+  `numpy.random.Generator` whose stream continues across calls.
+- Two coalescent functions take integer seeds only, because the seed fixes
+  the genealogy: `simulate_by_mutation_rate` needs `[1, 2**31)` (the built-in
+  kernel would otherwise alias large seeds), and `simulate_genome` takes
+  `[0, 2**31)`, since its chromosome seeds start at 1. `simulate_coalescent`
+  and `simulate_split_coalescent` draw replicate seeds from NumPy and accept
+  any NumPy seed.
 - Seeded outputs can change between versions; `CHANGELOG.md` lists every
   change. Record `phensim.__version__` and the git revision with your results.
 - Sibling caches also record source revisions. bipred hashes

@@ -102,12 +102,22 @@ def ibs_kinship(G: np.ndarray, scale: bool = True) -> np.ndarray:
 
     Diploid-aware via one-hot GEMMs per genotype value (0/1/2 matched
     pairs count once; missing calls are skipped in the denominator per
-    pair). Before scaling, identical complete calls give 1; the baseline
-    for unrelated pairs is below that and depends on the genotype and
-    allele-frequency spectrum.
+    pair). Called values must be hard calls 0, 1 or 2; fractional dosages
+    raise ``ValueError``. Before scaling, identical complete calls give 1;
+    the baseline for unrelated pairs is below that and depends on the
+    genotype and allele-frequency spectrum.
+
+    The EMMAX-scaled matrix is not positive semidefinite in general: unlike
+    the GRM it is not a Gram matrix, so with ``m`` not much larger than ``n``
+    its sampling noise gives eigenvalues well below zero. Use :func:`grm` as a
+    trait-simulation kinship.
     """
     Gd = _genotype_matrix(G)
     miss = (Gd < 0) | np.isnan(Gd)
+    if not (miss | (Gd == 0) | (Gd == 1) | (Gd == 2)).all():
+        raise ValueError(
+            "ibs_kinship needs hard calls: called genotypes must be 0, 1 or 2 "
+            "(missing: negative or NaN)")
     ok = (~miss).astype(np.float64)
     g64 = np.where(miss, 0.0, Gd)
     S = np.zeros((Gd.shape[0], Gd.shape[0]), dtype=np.float64)

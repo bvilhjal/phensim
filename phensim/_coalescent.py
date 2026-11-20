@@ -530,9 +530,9 @@ def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
     ``seed`` is masked to 31 bits for the Numba backend, so it must be a
     non-negative integer below ``2**31`` for reproducibility (values differing
     only in bit 31 collide). ``seed=None`` here means the fixed seed 0, **not** a
-    fresh random draw -- the ``simulate.py`` wrappers resolve ``None`` to a random
-    seed before calling this; direct callers who want independent replicates must
-    pass distinct seeds themselves.
+    fresh random draw -- the :mod:`phensim.genotypes` wrappers resolve ``None`` to
+    a random seed before calling this; direct callers who want independent
+    replicates must pass distinct seeds themselves.
     """
     if (isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer))
             or n < 1):
