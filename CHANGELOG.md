@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- CI runs the Python 3.9 floor job on ubuntu-24.04: `ubuntu-latest` is now
+  Ubuntu 26.04, for which setup-python has no Python 3.9 build.
+
 ## [1.0.3] - 2026-11-20
 
 Seeded simulator outputs are unchanged.
