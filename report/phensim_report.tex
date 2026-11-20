@@ -17,8 +17,8 @@
 
 \title{\textbf{phensim}: genotype, phenotype and summary-statistic\\
 simulation for statistical genetics\\[0.4em]\large Technical report}
-\author{phensim 1.0.1: API and numerical contracts}
-\date{October 2026}
+\author{phensim 1.0.3: API and numerical contracts}
+\date{November 2026}
 
 \begin{document}
 \maketitle
@@ -38,10 +38,9 @@ mixed model. The summary-statistic functions also reproduce the seeded
 draws of the sibling benchmark code they replace.
 
 This report documents the models and numerical conventions and summarizes
-the validation measurements and their computational cost. The API discussion
-covers later additions and repairs. Tables and figures retain the archived
-phensim \PhVersion{} evidence at revision \texttt{\PhRevision}; those
-measurements were not rerun for this report revision.
+the validation measurements and their computational cost. Every table,
+figure and quoted measurement was regenerated with phensim \PhVersion{} at
+revision \texttt{\PhRevision}.
 \end{abstract}
 
 \vspace{0.3em}
@@ -188,8 +187,10 @@ All work arrays are preallocated from expected event counts. On overflow
 the engine doubles the buffer and reruns with the same seed, which
 reproduces the same events, so a caller never sees a partial result. The
 ancestry seed is the caller's seed masked to 31 bits, and the mutation
-stream uses $(s\cdot2654435761)\bmod2^{31}$. The public functions accept
-seeds in $[1,2^{31})$, the range both backends honour. Without Numba the
+stream uses $(s\cdot2654435761)\bmod2^{31}$. \code{simulate_by_mutation_rate}
+passes its seed to the backend and accepts $[1,2^{31})$, the range both
+backends honour; \code{simulate_coalescent} draws replicate seeds in that
+range from a NumPy generator. Without Numba the
 same code runs as pure Python on NumPy's global generator, whose state is
 saved and restored around each call. Linked-list and Fenwick-weight
 invariants are asserted at every event boundary in the test suite.
@@ -233,7 +234,9 @@ Leave-one-chromosome-out matrices subtract each chromosome's Gram from the
 full Gram under the same global standardization, so they are exact rather
 than re-estimated. \code{windowed_kinships} splits the Gram the same way
 into a local window and its complement. \code{ibs_kinship} is the per-pair
-fraction of identical called genotypes, computed with one-hot GEMMs.
+fraction of identical called genotypes, computed with one-hot GEMMs, and
+accepts hard calls only. Its EMMAX-scaled form is not a Gram matrix and is
+generally indefinite, so the GRM is the kinship for trait simulation.
 
 \section{Phenotype models}
 \code{simulate_trait} builds $\ell=u+q+e$. The infinitesimal background
@@ -266,7 +269,9 @@ The draw therefore needs $m+1$ normals and one matrix--vector product,
 with no $n\times n$ matrix and no eigendecomposition. Its in-sample
 variance has expectation $\sigma_u^2(1-1/n)$, because $\mathbf1^\top
 K\mathbf1=n$. A supplied $K$ is drawn through its eigendecomposition
-instead, and the two give the same distribution: in
+instead. Negative eigenvalues beyond roundoff are set to zero with a
+warning, and a $K$ without a positive eigenvalue is rejected. For the GRM
+the two draws give the same distribution: in
 Table~\ref{tab:pheno} the background variances are \PhBgFree{} and
 \PhBgDense{} against an expectation of $0.500$.
 
@@ -424,9 +429,12 @@ generation assignments.
 \section{Output}
 \code{write_plink} writes SNP-major PLINK~1 binary files. Genotypes are
 coded 00, 10 and 11 for zero, one and two copies of BIM allele~2, with 01
-for missing, packed four samples per byte. Every genotype and metadata
-check, including unique and printable sample identifiers, PLINK chromosome
-codes and integral positions, completes before any file is opened.
+for missing, packed four samples per byte. Variant identifiers are
+\code{sim_<chr>_<pos>}, with \code{_2}, \code{_3}, \ldots{} appended at
+repeated positions so that every identifier is unique. Every genotype and
+metadata check, including unique and printable sample identifiers, PLINK
+chromosome codes and integral positions, completes before any file is
+opened.
 
 \section{Performance}
 Table~\ref{tab:time} gives indicative single-thread costs measured on a
@@ -455,7 +463,8 @@ BLAS pinned to one thread.}\label{tab:time}
 \paragraph{Seeds.}
 Seeds are integers, \code{None}, or NumPy \code{Generator}s. A
 \code{Generator} continues its stream, so composed simulations remain
-reproducible.
+reproducible. \code{simulate_by_mutation_rate} and \code{simulate_genome}
+take integer seeds only, because the seed identifies the genealogy.
 
 \paragraph{Population, genome and reference-based models.}
 \code{drift_frequencies} draws per-population Balding--Nichols or normal
@@ -509,7 +518,8 @@ keyed automatically: in ldpred3, a cache version must be bumped by hand.
 
 \section*{Reproducing this report}
 \begin{verbatim}
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python report/make_evidence.py
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  VECLIB_MAXIMUM_THREADS=1 python report/make_evidence.py
 cd report && tectonic phensim_report.tex
 \end{verbatim}
 The evidence script is fully seeded. It regenerates every table, figure and
