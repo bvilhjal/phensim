@@ -1,27 +1,21 @@
 # phensim guide
 
 phensim simulates genotypes with linkage disequilibrium (LD), phenotypes
-with known genetic architecture, GWAS summary statistics, pedigrees, kinship
-matrices and PLINK files. Simulation functions accept a seed or a NumPy
-random generator and return the generating values needed to evaluate a
-method. The core needs only NumPy. [Numba](https://numba.pydata.org) speeds
-up the built-in coalescent, and [msprime](https://tskit.dev/msprime) is an
-optional second coalescent backend.
-
-Parts of the code, tests and documentation were developed with AI
-assistance under human review; see the README's *AI-assisted development*
-note.
-
-The LDpred3-family packages (ldpred3, bipred, gwfm, g2gfun and multipgs)
-re-export phensim's genotype simulators in their benchmarks. The
-summary-statistic functions reproduce the older sibling implementations bit
-for bit. See [technical.md](technical.md) for the models and
-`report/phensim_report.pdf` for validation measurements, with the version
-and revision they were taken at.
+with a known genetic architecture, GWAS summary statistics, pedigrees,
+kinship matrices and PLINK files. Each simulator returns the values it drew
+the data from, so a method can be scored against the truth. This guide
+helps choose a model for each task and shows how to call it; the equations
+behind each model are in [technical.md](technical.md), and the measured
+validation is in `report/phensim_report.pdf`.
 
 ```sh
-pip install "phensim[fast,msprime]"      # PyPI; fast = Numba, msprime = second backend
+pip install "phensim[fast,msprime]"      # fast = Numba, msprime = second coalescent backend
 ```
+
+Each example below runs on its own after `import numpy as np` and
+`import phensim`, and takes a few seconds. Parts of the code, tests and
+documentation were developed with AI assistance under human review; see the
+README's *AI-assisted development* note.
 
 ## What it simulates
 
@@ -80,6 +74,17 @@ Python) and `"msprime"`. `"auto"` prefers Numba when it is installed. The
 two backends draw from the same model but not the same events, so record
 which one you used.
 
+Which model to use depends on what the method under test assumes about LD.
+AR(1) and haplotype blocks are cheap, and their block boundaries are known
+exactly, which makes them a good choice for unit tests and for methods that
+take LD blocks as given. On the other hand, their LD stops at the block
+edges, and within a block it decays at one fixed rate. A method that is
+sensitive to how LD decays with distance, such as one that chooses an LD
+window, can therefore look better on block LD than on real data. In
+practice, we recommend developing against AR(1) blocks and then checking
+the conclusions on the coalescent, whose LD comes from recombination and
+decays with physical distance.
+
 ## Reference-based cohorts and Gaussian predictors
 
 `simulate_hapnest(reference, n, genetic_map, mutation_age)` copies from binary
@@ -87,8 +92,7 @@ phased references of shape `(reference_individuals, 2, variants)`. The map is in
 cM and ages in generations. Use `out=` with a writable int8 memmap or consume
 `iter_hapnest` batches to bound memory. Population labels restrict donor groups;
 they describe discrete populations. See [hapnest.md](hapnest.md) for the copying
-model, its limits and a complete example. Invalid `out` leaves a supplied RNG
-unchanged.
+model, its limits and a complete example.
 
 For experiments specified directly by LD, use
 `simulate_gaussian_individuals(blocks, n, seed=1)`. It returns float64
@@ -159,24 +163,32 @@ standardized oracle scale `se^2 = 1/n`, so the inverse-variance weights are
 `n_k / sum(n)`:
 
 ```python
-meta = phensim.simulate_meta_sumstats([beta_eur, beta_afr], ld_pops,
-                                      n=[250_000, 80_000], seed=3)
+# two reference panels with different LD, and each ancestry's sample LD
+freqs = phensim.drift_frequencies(2000, 2, fst=[0.05, 0.15], seed=1)
+G, pop = phensim.simulate_populations([3000, 3000], freqs, [50] * 40,
+                                      rho=[0.9, 0.5], seed=2)
+blocks = [np.arange(s, s + 50) for s in range(0, 2000, 50)]
+ld_pops = [[(np.corrcoef(G[pop == k][:, ix], rowvar=False), ix) for ix in blocks]
+           for k in (0, 1)]
+
+beta = phensim.simulate_effects(ld_pops[0], h2=0.2, n_causal=40, seed=3)
+meta = phensim.simulate_meta_sumstats([beta, beta], ld_pops,
+                                      n=[250_000, 80_000], seed=4)
 meta["bhat"]    # (2, m) per-population marginal effects
 meta["meta"]    # (m,) inverse-variance weighted combination
 meta["weights"] # (2, m)
 ```
 
-`ld_pops[k]` is ancestry k's reference LD — one `(R, ix)` block list, e.g.
-the sample correlations of a per-ancestry panel drawn by
-`simulate_populations` with that ancestry's `rho`.
-
-Per-population effects come from the caller: pass the same vector twice for
-a shared architecture, or correlated vectors (e.g. `simulate_effects_pair`
-under one population's LD) for ancestry-specific effects.
+`ld_pops[k]` is ancestry k's LD, as one `(R, ix)` block list. The effects
+come from the caller. Here both ancestries share one effect vector; for
+ancestry-specific effects, pass correlated vectors instead, for example a
+pair from `simulate_effects_pair`.
 
 ## Phenotypes
 
 ```python
+G, blocks = phensim.simulate_coalescent(2000, 10_000, 200, seed=1)
+
 tr = phensim.simulate_trait(G, h2=0.5, n_causal=20, architecture="mixed", seed=2)
 tr["y"]          # standardized phenotype
 tr["liability"]  # u + q + e on the raw scale
@@ -184,7 +196,7 @@ tr["u"], tr["q"] # infinitesimal background ~ N(0, h2/2 K) and QTL component
 tr["causal"], tr["effects"]   # effects act on standardized causal columns
 
 cc = phensim.simulate_binary_trait(G, prevalence=0.05, h2=0.5, seed=3)
-study = phensim.ascertain_case_control(cc, n_cases=200, n_controls=800, seed=4)
+study = phensim.ascertain_case_control(cc, n_cases=50, n_controls=200, seed=4)
 pair = phensim.simulate_correlated_traits(G, h2_a=0.4, h2_b=0.6, rg=0.5, seed=5)
 ```
 
@@ -198,17 +210,40 @@ Without a supplied `K` this needs no `n x n` matrix (see technical.md). A
 supplied `K` should be positive semidefinite, such as `grm(G)` or a pedigree
 `A`; negative eigenvalues beyond roundoff are set to zero with a warning. The
 scaled `ibs_kinship` is indefinite, so it is not suitable here.
-`simulate_confounded_trait` adds a population-structure axis, and
 `simulate_gxe_trait` adds genotype-by-environment variance. Liability-scale
 conversions follow Lee et al. (2011). `h2_liability` warns unless you pass the
 study case fraction.
+
+`simulate_confounded_trait` adds a non-genetic axis that tracks population
+structure. To study stratification, we recommend drawing structured
+genotypes with LD and passing the population labels as the exposure, with
+`fst=0` as the control:
+
+```python
+G, labels = phensim.simulate_population_structure(
+    3000, 2000, fst=0.1, model="balding-nichols", block_sizes=[50] * 40,
+    rho=0.8, seed=1)
+tr = phensim.simulate_confounded_trait(G, confounding_strength=0.2, h2=0.3,
+                                       environment=labels, seed=2)
+```
+
+Block lengths must sum to `m`. Without `environment`, the leading
+eigenvector of the kinship supplies the axis. Note that
+`confounding_strength` sets a component target, not the realized share of
+phenotypic variance: the exposure and the genetic values can covary, which
+is exactly what makes structure a confounder.
 
 ## GWAS summary statistics under LD
 
 LD is a list of `(R, indices)` blocks that tile `0..m-1`. Each `R` must be a
 dense correlation matrix. Effects are on the standardized-genotype scale.
+Here we take the LD from a simulated sample; any reference LD in the same
+form works.
 
 ```python
+G, blocks = phensim.simulate_coalescent(2000, 10_000, 200, seed=1)
+blocks_R = [(np.corrcoef(G[:, ix], rowvar=False), ix) for ix in blocks]
+
 ld = phensim.prepare_blocks(blocks_R)            # validate and factor once
 beta = phensim.simulate_effects(ld, h2=0.3, n_causal=50, seed=1)
 beta = phensim.simulate_effects(ld, h2=0.3, p=0.01, seed=1)    # each variant causal w.p. p
@@ -242,6 +277,14 @@ on the standardized scale.
 `gwas_scan(G, y)` runs a marginal GWAS on individual-level data. It handles
 missing calls per variant and returns NaN for untestable variants.
 
+The two routes differ in what they assume. `simulate_sumstats` treats `R`
+as the LD of the GWAS cohort itself, so a method that is given the same `R`
+sees no mismatch between its LD and the data. That is the right baseline,
+but it is optimistic: in practice the LD comes from a smaller reference
+panel. To include that mismatch, give the method `shake_ld` output, or LD
+from a separately simulated panel, while drawing the summary statistics
+under the population `R`.
+
 ## Families and kinship
 
 ```python
@@ -250,8 +293,9 @@ A = phensim.kinship_from_pedigree(ids, father, mother)     # 2 x kinship, with i
 a, diagA = phensim.mendelian_draw(ids, father, mother, seed=2)   # a ~ N(0, A), O(n) storage
 years = phensim.pedigree_birth_times(ids, father, mother)
 
+G, blocks, chrom = phensim.simulate_genome(1000, 5000, 5, seed=1)
 K = phensim.grm(G)                                          # Yang-2010, mean diagonal 1
-loco = phensim.loco_kinships(G, chromosomes)                # exact leave-one-chromosome-out
+loco = phensim.loco_kinships(G, chrom)                      # {chromosome: matrix}, exact
 ```
 
 Pedigree ids may be any hashable values, including `0`. A parent of `None`,
@@ -261,13 +305,22 @@ also treated as unknown, with a warning.
 ## Writing PLINK files
 
 ```python
-phensim.write_plink(G, "sim/cohort", chromosome=chrom, position=pos, sample_ids=ids)
+G, blocks, chrom = phensim.simulate_genome(1000, 5000, 5, seed=1)
+pos = np.concatenate([np.arange(1, (chrom == c).sum() + 1) * 1000 for c in np.unique(chrom)])
+phensim.write_plink(G, "cohort", chromosome=chrom, position=pos,
+                    sample_ids=[f"id{i}" for i in range(len(G))])   # cohort.bed/.bim/.fam
 ```
 
 Negative values and NaN are written as missing. Fractional dosages are
 rejected, because PLINK 1 stores hard calls. Variant IDs are
 `sim_<chr>_<pos>`, with `_2`, `_3`, ... added to repeated positions so every ID
 is unique. Every check runs before any file is opened.
+
+The BIM alleles are `A G`, and phensim's dosage counts `G`. PLINK, however,
+may choose a different counted allele when it loads the data. To score with
+simulated effects in PLINK 1.9 `--score`, name `G` as the scored allele; to
+get the same dosages back from `--recode A`, pass a variant-ID/`G` file to
+`--recode-allele` (see [technical.md](technical.md#plink-output)).
 
 ## Reproducibility
 

@@ -383,6 +383,10 @@ Table 2. Main regression suites and the behavior they pin.
 | `test_family_parity.py` | bit parity with historical ldpred3 and bipred benchmark draws, using independent pre-extraction oracles |
 | `test_ancestry.py` | drift variance $F p(1-p)$; populations as sequential AR(1) draws; the pulse admixture-LD curve and junction rate; tract frequencies and LD; split-coalescent $F_{ST}$ and local ancestry (with msprime); the independent-chromosome genome (cross-chromosome $r^2$ at the $1/(n-1)$ noise floor, bit parity with bipred's `_block_genome`, both backends); meta sumstats (stream parity with sequential `simulate_sumstats`, IVW weights, the $1/\sum_k n_k$ noise moment) |
 | `test_coalescent_rng.py`, `test_background_factor.py`, `test_prepared_blocks.py` | RNG isolation, background covariance, and optimized paths against reference calculations |
+| `test_structured_ld.py`, `test_phenotype_edges.py` | within-population LD and divergence of structured genotypes; explicit environments; causal eligibility, the sign of the default structure axis, the binary threshold's small tail and a supplied kinship's scale |
+| `test_gaussian_individuals.py` | population moments of Gaussian individuals, including singular LD; the seeded draw order ppb relies on; `shake_ld` with supplied rectangular factors |
+| `test_hapnest.py` | identical draws across backends, batch sizes and output modes; the Gamma age filter against its closed form; phase and chromosome boundaries |
+| `test_memory_lean.py`, `test_normal_tails.py` | int8 msprime dosages and a trait draw that holds one float64 copy of the genotypes, bit-identical to the full-matrix computations; normal quantiles and p values against the standard library |
 
 ## Known limitations
 

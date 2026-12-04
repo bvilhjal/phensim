@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The README opens with an install note and a first simulation that shows
+  both routes to GWAS results, and lists the modules in one table; the
+  per-function detail it repeated now lives only in the guide. Every guide
+  example runs on its own, the guide gives advice on choosing an LD model
+  and on reference-panel mismatch, and the stratification recipe moved
+  there from the README. The technical reference lists all test files.
 - CI runs the Python 3.9 floor job on ubuntu-24.04: `ubuntu-latest` is now
   Ubuntu 26.04, for which setup-python has no Python 3.9 build.
 
