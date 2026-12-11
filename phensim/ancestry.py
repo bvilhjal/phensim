@@ -27,12 +27,19 @@ from phensim.genotypes import (
     _coalescent_params,
     _drift_freqs,
     _finite_scalar,
+    _mutation_seed,
     _positive_int,
     resolve_backend,
     simulate_ar1_blocks,
     simulate_by_mutation_rate,
 )
-from phensim.sumstats import _sample_size, simulate_sumstats
+from phensim.sumstats import (
+    Seed,
+    _consumer_blocks,
+    _default_stream,
+    _sample_size,
+    simulate_sumstats,
+)
 
 __all__ = [
     "drift_frequencies",
@@ -227,11 +234,14 @@ def simulate_admixed(
     Returns ``(G, local_ancestry)``: ``G`` int8 ``(n, m)`` dosages, or
     ``(n, 2, m)`` haplotypes with ``phased=True`` (the same draws: phased
     output sums to the dosages), and ``local_ancestry`` int8 ``(n, 2, m)``,
-    the ancestry index of each haplotype at each variant.
+    the ancestry index of each haplotype at each variant; int8 labels allow
+    at most 128 ancestries.
     """
     n = _positive_int("n", n)
     f = _freq_matrix(freqs)
     k, m = f.shape
+    if k > 128:
+        raise ValueError("at most 128 ancestries: local ancestry is stored as int8")
     sizes = _block_vector(block_sizes, m)
     alpha = np.asarray(proportions, dtype=float)
     if alpha.ndim == 1:
@@ -300,7 +310,9 @@ def simulate_split_coalescent(
     The populations (``n[k]`` diploids each, K >= 2, all of size ``Ne``)
     split together from an ancestral population of size ``Ne`` at
     ``t = 2 Ne fst / (1 - fst)`` generations, so the expected Hudson F_ST
-    between any two is ``fst``. Population-specific LD and frequencies
+    between any two is ``fst`` over all segregating sites. This is the
+    demographic target: F_ST estimated on the returned SNPs, ascertained
+    on pooled MAF above ``min_maf``, is typically somewhat higher. Population-specific LD and frequencies
     follow from the genealogy. With ``admixed > 0`` a further population of
     that many diploids forms ``generations`` ago (before the split, i.e.
     ``generations < t``) as a pulse from the K populations in
@@ -376,7 +388,7 @@ def simulate_split_coalescent(
             recombination_rate=recomb_rate, discrete_genome=False,
             random_seed=rep_seed, record_provenance=False)
         mts = msprime.sim_mutations(
-            ts, rate=mut_rate, random_seed=rep_seed, discrete_genome=False,
+            ts, rate=mut_rate, random_seed=_mutation_seed(rep_seed), discrete_genome=False,
             model=msprime.BinaryMutationModel())
         dos = np.empty((m2, total), dtype=np.int8)
         positions = np.empty(m2)
@@ -491,7 +503,9 @@ def simulate_genome(
     base, extra = divmod(m, n_chromosomes)
     sizes = np.full(n_chromosomes, base, dtype=np.int64)
     sizes[:extra] += 1
-    cols = []
+    # Fill one output in place: holding each chromosome's slice until a final
+    # concatenate kept every full candidate chromosome alive meanwhile.
+    G = np.empty((n, m), dtype=np.int8)
     blocks = []
     col = 0
     for c, target in enumerate(sizes):
@@ -509,10 +523,11 @@ def simulate_genome(
         if Gc.shape[1] < target:
             raise RuntimeError("a chromosome produced too few common SNPs; "
                                "increase mut_rate, seq_len or Ne")
-        cols.append(Gc[:, :target])
+        G[:, col:col + target] = Gc[:, :target]
+        del Gc
         blocks.append(np.arange(col, col + target))
         col += target
-    return np.concatenate(cols, axis=1), blocks, np.repeat(
+    return G, blocks, np.repeat(
         np.arange(1, n_chromosomes + 1), sizes)
 
 
@@ -521,7 +536,7 @@ def simulate_meta_sumstats(
     blocks: Sequence[Sequence[tuple]],
     n,
     *,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _default_stream(7),
     jitter: float = 0.0,
     factors: Optional[Sequence[Optional[Sequence[np.ndarray]]]] = None,
 ) -> dict:
@@ -536,16 +551,25 @@ def simulate_meta_sumstats(
     :func:`phensim.simulate_sumstats_pair` there is no noise correlation.
     One generator streams the populations in order, so the rows equal
     sequential ``simulate_sumstats`` calls from the same stream.
+    An omitted ``seed`` is a fixed stream of this function's own, as in
+    :mod:`phensim.sumstats`.
 
     ``n`` is one sample size for every population, or one entry per
     population, each a scalar or per-variant vector. The meta-analysis is
-    the inverse-variance weighted combination; on the standardized oracle
+    the inverse-variance weighted combination. On the standardized oracle
     scale ``se_k^2 = 1 / n_k`` exactly, so the per-variant weights
     ``w_k = n_k / sum_j n_j`` make inverse-variance, fixed-effect
     sample-size and beta-based weighting the same combination.
 
-    ``jitter`` and ``factors`` (one list per population) choose each
-    population's noise factor as in :func:`simulate_sumstats`. Returns
+    ``jitter`` and ``factors`` (one list per population, or ``None`` for a
+    population) choose each population's noise factor as in
+    :func:`simulate_sumstats`. A supplied factor ``F`` gives marker ``j``
+    the sampling variance ``q_j / n_j`` with ``q_j = (F F')_jj``, so the
+    weights become ``(n_k / q_k) / sum_j (n_j / q_j)``; a zero row of ``F``
+    is an error. A common ``jitter`` scales every variance alike and leaves
+    the weights at ``n_k / sum_j n_j``. When the populations' marginal
+    effects differ (ancestry-specific LD or effects), the combination
+    estimates their weighted average, not any one population's. Returns
     ``{"bhat": (K, m) per-population effects, "meta": (m,) the weighted
     combination, "weights": (K, m)}``.
     """
@@ -561,7 +585,9 @@ def simulate_meta_sumstats(
         raise ValueError("blocks must hold one LD list per population")
     if factors is not None and len(factors) != k:
         raise ValueError("factors must hold one noise-factor list per population")
-    if np.ndim(n) == 0:
+    # Test for a scalar without np.ndim, which would coerce a ragged mix of
+    # scalar and per-variant sizes into an array and fail.
+    if np.isscalar(n) or (isinstance(n, np.ndarray) and n.ndim == 0):
         ns = [n] * k
     else:
         ns = list(n)
@@ -569,13 +595,29 @@ def simulate_meta_sumstats(
             raise ValueError("n must be a scalar or one sample size per population")
     sizes = np.stack([np.broadcast_to(np.asarray(_sample_size(x, m), dtype=float), (m,))
                       for x in ns])
-    total = sizes.sum(axis=0)
-    weights = sizes / total
     rng = np.random.default_rng(seed)
     bhat = np.empty((k, m))
     for i in range(k):
         bhat[i] = simulate_sumstats(
             betas[i], blocks[i], ns[i], seed=rng, jitter=jitter,
             factors=None if factors is None else factors[i])
+    if factors is None or all(f is None for f in factors):
+        weights = sizes / sizes.sum(axis=0)
+    else:
+        # Inverse-variance weights: marker j of population k has sampling
+        # variance q_kj / n_kj, q the squared row norm of its noise factor.
+        variance = np.full((k, m), 1.0 + float(jitter))
+        for i, population_factors in enumerate(factors):
+            if population_factors is None:
+                continue
+            entries, _m = _consumer_blocks(blocks[i])
+            for (_R, ix, _f), F in zip(entries, population_factors):
+                F = np.asarray(F, dtype=np.float64)
+                variance[i, ix] = np.einsum("ij,ij->i", F, F)
+        if not np.all(variance > 0):
+            raise ValueError("a supplied noise factor has a zero row; that marker has no "
+                             "sampling variance and no finite inverse-variance weight")
+        precision = sizes / variance
+        weights = precision / precision.sum(axis=0)
     return {"bhat": bhat, "meta": np.einsum("km,km->m", weights, bhat),
             "weights": weights}

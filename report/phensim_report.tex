@@ -17,7 +17,7 @@
 
 \title{\textbf{phensim}: genotype, phenotype and summary-statistic\\
 simulation for statistical genetics\\[0.4em]\large Technical report}
-\author{phensim 1.0.3: API and numerical contracts}
+\author{phensim: API and numerical contracts}
 \date{November 2026}
 
 \begin{document}
@@ -187,7 +187,11 @@ All work arrays are preallocated from expected event counts. On overflow
 the engine doubles the buffer and reruns with the same seed, which
 reproduces the same events, so a caller never sees a partial result. The
 ancestry seed is the caller's seed masked to 31 bits, and the mutation
-stream uses $(s\cdot2654435761)\bmod2^{31}$. \code{simulate_by_mutation_rate}
+stream uses $(s\cdot2654435761)\bmod2^{31}$. The msprime backend likewise
+derives its mutation seed from the ancestry seed (a \code{SeedSequence}
+hash): reusing the ancestry seed, as releases through 1.0.3 did, couples
+mutation placement to the coalescent times and inflated site counts on
+short nonrecombining segments. \code{simulate_by_mutation_rate}
 passes its seed to the backend and accepts $[1,2^{31})$, the range both
 backends honour; \code{simulate_coalescent} draws replicate seeds in that
 range from a NumPy generator. Without Numba the
@@ -380,7 +384,13 @@ expected of a Wishart estimate. Panel noise matches the large-sample
 standard deviation of a sample correlation,
 $(1-\rho^2)/\sqrt{n_{\mathrm{ref}}}$. Null scans are calibrated: mean
 $\lambda_{\mathrm{GC}}=\PhLambda$ (SD \PhLambdaSd{}) over 40 null
-traits with 5\% missing calls.
+traits with 5\% missing calls. $\lambda_{\mathrm{GC}}$ describes the bulk of
+the distribution, not the far tail. The $p$-values use the normal
+approximation to the OLS $t$ statistic, which is anticonservative in small
+samples: under Gaussian errors with 200 called samples, a nominal
+$5\times10^{-8}$ test rejects with probability $1.5\times10^{-7}$
+($6.3\times10^{-8}$ at 1{,}000). For exact tails, refer \code{z} to Student's
+$t$ on $n_{\mathrm{called}}-2$ degrees of freedom.
 
 \begin{table}[ht]\centering\small
 \caption{Summary-statistic layer: properties versus expectation.}\label{tab:ss}
@@ -463,7 +473,12 @@ BLAS pinned to one thread.}\label{tab:time}
 \paragraph{Seeds.}
 Seeds are integers, \code{None}, or NumPy \code{Generator}s. A
 \code{Generator} continues its stream, so composed simulations remain
-reproducible. \code{simulate_by_mutation_rate} and \code{simulate_genome}
+reproducible. One integer passed to two functions restarts the same stream:
+with dense effects and identity LD, \code{simulate_effects} and
+\code{simulate_sumstats} then draw the same normal vector, and the GWAS
+noise is parallel to the truth. In the summary-statistic layer an omitted
+seed is therefore a fixed stream of each function's own; through 1.0.3
+all were 0. \code{simulate_by_mutation_rate} and \code{simulate_genome}
 take integer seeds only, because the seed identifies the genealogy.
 
 \paragraph{Population, genome and reference-based models.}

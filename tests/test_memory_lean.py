@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import phensim
-from phensim.genotypes import _coalescent_dosages
+from phensim.genotypes import _coalescent_dosages, _mutation_seed
 from phensim.kinship import _called_standardized
 from phensim.phenotypes import _trait_genotypes
 
@@ -75,7 +75,7 @@ def test_msprime_dosages_match_the_genotype_matrix_in_int8():
     ts = msprime.sim_ancestry(samples=n, ploidy=2, population_size=10_000,
                               recombination_rate=1e-8, sequence_length=int(seq_len),
                               discrete_genome=False, random_seed=seed)
-    ts = msprime.sim_mutations(ts, rate=1e-8, random_seed=seed, discrete_genome=False,
+    ts = msprime.sim_mutations(ts, rate=1e-8, random_seed=_mutation_seed(seed), discrete_genome=False,
                                model=msprime.BinaryMutationModel())
     H = ts.genotype_matrix()
     ref = (H[:, 0::2] + H[:, 1::2]).T

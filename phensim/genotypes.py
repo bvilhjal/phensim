@@ -394,6 +394,19 @@ def simulate_haplotype_blocks(
     return G
 
 
+def _mutation_seed(seed: int) -> int:
+    """The msprime mutation seed paired with ancestry seed ``seed``.
+
+    Reusing the ancestry seed in ``sim_mutations`` couples mutation
+    placement to the coalescent times (it inflated site counts on short
+    nonrecombining segments). This is a fixed function of ``seed``, so the
+    genealogy stays the same across mutation rates; the result lies in
+    ``[1, 2**31)``.
+    """
+    state = np.random.SeedSequence(int(seed), spawn_key=(0x6D75,)).generate_state(1)[0]
+    return int(state) % (2**31 - 1) + 1
+
+
 def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend):
     """One coalescent replicate -> ``(dos, af)`` via the chosen backend.
 
@@ -422,6 +435,7 @@ def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend)
             "the msprime backend needs msprime (pip install phensim[msprime])"
         ) from e
     ms_seed = None if seed is None else int(seed)
+    mutation_seed = None if seed is None else _mutation_seed(seed)
     ts = msprime.sim_ancestry(
         samples=n,
         ploidy=2,
@@ -432,7 +446,7 @@ def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend)
         random_seed=ms_seed,
     )
     mts = msprime.sim_mutations(
-        ts, rate=mut_rate, random_seed=ms_seed, discrete_genome=False,
+        ts, rate=mut_rate, random_seed=mutation_seed, discrete_genome=False,
         model=msprime.BinaryMutationModel()
     )
     # int8 dosages decoded site by site: tskit's genotype_matrix() is int32
@@ -539,7 +553,8 @@ def simulate_by_mutation_rate(
     mutation rate controls how many variants sit on it. With a fixed
     seed the genealogy is identical across mutation rates, but the
     mutations are redrawn at each rate: a higher rate gives more variants
-    on the same genealogy, not a superset of a lower rate's variants.
+    in expectation on the same genealogy, not a superset of a lower
+    rate's variants.
     Returns ``G`` int8 ``(n, k)``; ``k`` emerges from the rate. Columns
     are in physical order, so contiguous slices are contiguous LD.
     Dosages count the derived allele without random flips; ``min_maf``

@@ -98,7 +98,9 @@ one of them.
   scale: `u` is the polygenic background, `q` the QTL component and `e` the
   residual.
 - Every simulator takes `seed`: an integer, `None`, or a
-  `numpy.random.Generator`, whose stream then continues across calls.
+  `numpy.random.Generator`, whose stream then continues across calls. Give
+  composed calls distinct integers or one Generator: the same integer for
+  `simulate_effects` and `simulate_sumstats` reuses one random vector.
 
 ## Documentation
 

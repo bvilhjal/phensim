@@ -365,3 +365,29 @@ def test_meta_sumstats_noise_moment():
 def test_invalid_meta_sumstats_inputs(call):
     with pytest.raises(ValueError):
         call()
+
+
+def test_meta_weights_follow_supplied_factor_variances():
+    m = 64
+    blocks = [(np.eye(m), np.arange(m))]
+    out = phensim.simulate_meta_sumstats([np.zeros(m)] * 2, [blocks] * 2, 10_000, seed=1,
+                                         factors=[[np.eye(m)], [2 * np.eye(m)]])
+    np.testing.assert_allclose(out["weights"], np.repeat([[.8], [.2]], m, axis=1))
+    np.testing.assert_allclose(out["meta"], np.einsum("km,km->m", out["weights"], out["bhat"]))
+    zero = np.eye(m)
+    zero[3, 3] = 0.0
+    with pytest.raises(ValueError, match="zero row"):
+        phensim.simulate_meta_sumstats([np.zeros(m)] * 2, [blocks] * 2, 10_000,
+                                       factors=[[zero], None])
+
+
+def test_meta_sizes_mix_scalars_and_vectors():
+    blocks = [(np.eye(3), np.arange(3))]
+    out = phensim.simulate_meta_sumstats([np.zeros(3)] * 2, [blocks] * 2,
+                                         [1000, np.array([1000., 3000., 1000.])], seed=0)
+    np.testing.assert_allclose(out["weights"][0], [.5, .25, .5])
+
+
+def test_admixture_labels_fit_int8():
+    with pytest.raises(ValueError, match="128"):
+        phensim.simulate_admixed(2, np.full((129, 4), .3), [4], np.ones(129))

@@ -147,3 +147,30 @@ def test_ascertain_allows_zero_counts_and_vector_input():
     assert out["index"].size == 2 and out["case_control"].sum() == 0
     vec = phensim.ascertain_case_control(np.array([0, 1, 0, 1, 0]), 1, 2, seed=1)
     assert vec["index"].size == 3 and "liability" not in vec
+
+
+def test_constant_exposures_are_not_standardized():
+    # Centering 0.1s leaves roundoff (SD ~1e-17) that standardized to -1s.
+    G = np.random.default_rng(0).integers(0, 3, (1000, 20)).astype(np.int8)
+    E = np.full(1000, 0.1)
+    with pytest.raises(ValueError, match="constant"):
+        phensim.simulate_gxe_trait(G, E, h2=.5, interaction_h2=.2, n_causal=1)
+    with pytest.raises(ValueError, match="constant"):
+        phensim.simulate_confounded_trait(G, environment=E)
+    small = 1e3 + 1e-6 * np.random.default_rng(1).standard_normal(1000)
+    tr = phensim.simulate_gxe_trait(G, small, h2=.5, interaction_h2=.2, n_causal=1)
+    np.testing.assert_allclose(tr["environment"], (small - small.mean()) / small.std(), atol=1e-5)
+
+
+def test_intercept_kinship_axis_needs_an_explicit_environment():
+    n = 100
+    G = np.random.default_rng(2).integers(0, 3, (n, 20)).astype(np.int8)
+    for dtype in (np.float64, np.float32):
+        with pytest.raises(ValueError, match="intercept"):
+            phensim.simulate_confounded_trait(G, K=(0.8 * np.eye(n) + 0.2).astype(dtype))
+
+
+@pytest.mark.parametrize("cases", [np.inf, np.nan])
+def test_effective_size_needs_finite_counts(cases):
+    with pytest.raises(ValueError, match="finite"):
+        phensim.n_eff_case_control(cases, 500)

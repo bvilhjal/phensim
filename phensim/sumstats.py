@@ -6,6 +6,15 @@ block-diagonal population LD, marginal GWAS effects are
 ``bhat = R beta + N(0, R / n)``. Plus the effect-size architectures the
 draws start from, a marginal GWAS scan over individual-level genotypes,
 and a reference-panel LD-noise generator.
+
+Seeds: an integer, a ``Generator``, a ``SeedSequence`` or ``None`` (fresh
+entropy). An omitted seed is a fixed stream of the function's own, so
+default calls are reproducible and independent of each other. One
+*integer* passed to two functions restarts the same stream: with dense
+effects and identity LD, ``simulate_effects(seed=s)`` and
+``simulate_sumstats(seed=s)`` draw the same normal vector, which makes
+the GWAS noise parallel to the true effects. Pass one generator through
+both calls, or distinct integers.
 """
 
 from __future__ import annotations
@@ -35,6 +44,34 @@ __all__ = [
 #: indices it covers. Functions consume them in sequence, drawing one
 #: block of RNG noise per entry in block order.
 Block = Tuple[np.ndarray, np.ndarray]
+
+Seed = Union[int, np.random.Generator, np.random.SeedSequence, None]
+
+
+#: Root entropy of the omitted-seed streams: one fixed random 128-bit
+#: constant. Rooting them at 0 would make them the children of
+#: ``SeedSequence(0).spawn()``, which callers use.
+_DEFAULT_ENTROPY = 0x5B76134C92B162411EFA0F039E3D91E0
+
+
+def _default_stream(key: int) -> np.random.SeedSequence:
+    """The fixed stream an omitted ``seed`` uses in function ``key``.
+
+    Each function has its own spawn key under a private root, so no seed a
+    caller would choose (an ordinary integer, or a child of one) reaches
+    it: composing calls that omit the seed, or mix an omitted seed with an
+    explicit one, never draws the same normal vector twice. Explicit
+    integers and generators are unchanged.
+    """
+    return np.random.SeedSequence(_DEFAULT_ENTROPY, spawn_key=(key,))
+
+
+_SEED_GAUSSIAN = _default_stream(1)
+_SEED_EFFECTS = _default_stream(2)
+_SEED_EFFECTS_PAIR = _default_stream(3)
+_SEED_SUMSTATS = _default_stream(4)
+_SEED_SUMSTATS_PAIR = _default_stream(5)
+_SEED_SHAKE = _default_stream(6)
 
 
 def _input_eps(R) -> float:
@@ -186,7 +223,7 @@ def prepare_blocks(blocks: Sequence[Block]) -> _PreparedBlocks:
 def simulate_gaussian_individuals(
     blocks: Sequence[Block],
     n: int,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_GAUSSIAN,
 ) -> np.ndarray:
     """Independent Gaussian rows with block-diagonal population covariance.
 
@@ -247,7 +284,7 @@ def simulate_effects(
     architecture: str = "sparse",
     maf: Optional[np.ndarray] = None,
     alpha: float = -0.3,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_EFFECTS,
     *,
     p=None,
 ) -> np.ndarray:
@@ -353,7 +390,7 @@ def simulate_effects_pair(
     p: Optional[float] = None,
     n_causal=None,
     n_shared: Optional[int] = None,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_EFFECTS_PAIR,
 ):
     """Two traits' standardized effects with correlated shared effects.
 
@@ -437,9 +474,16 @@ def simulate_effects_pair(
 def genetic_correlation(beta_a, beta_b, blocks: Sequence[Block]) -> float:
     """Realized genetic correlation ``a'Rb / sqrt(a'Ra b'Rb)`` under the LD.
 
-    NaN when either genetic variance is not positive.
+    NaN when either genetic variance is not positive. Raw blocks must be
+    positive semidefinite, as in :func:`simulate_effects`: positive
+    variances alone do not bound the ratio, and thresholded LD can give a
+    "correlation" above one. Pass :func:`prepare_blocks` output to check
+    the LD once across repeated calls.
     """
     entries, m = _consumer_blocks(blocks)
+    for R, _ix, factor in entries:
+        if factor is None:
+            _covariance_factor(R)
     beta_a = _effects_vector(beta_a, m)
     beta_b = _effects_vector(beta_b, m)
     v_a = float(_quadratic(beta_a, beta_a, entries))
@@ -487,7 +531,7 @@ def simulate_sumstats(
     beta: np.ndarray,
     blocks: Sequence[Block],
     n,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_SUMSTATS,
     *,
     jitter: float = 0.0,
     factors: Optional[Sequence[np.ndarray]] = None,
@@ -532,7 +576,7 @@ def simulate_sumstats_pair(
     blocks: Sequence[Block],
     n,
     noise_correlation: Optional[float] = None,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_SUMSTATS_PAIR,
     *,
     overlap: Optional[float] = None,
     n_b=None,
@@ -614,18 +658,47 @@ def gwas_scan(
     beta is Pearson r and ``se = sqrt((1-r^2)/(n_called-2))``. ``z`` is
     the OLS t statistic, retained under its historical name; ``p`` uses
     the large-sample normal approximation ``erfc(|z|/sqrt(2))``, not an
-    exact finite-sample t test. Perfect associations give signed infinity
+    exact finite-sample t test, and anticonservative far in the tail of
+    small scans: for exact tails use ``2 * scipy.stats.t.sf(abs(z), df)``
+    with ``df = n_called - 2 = (1 - beta**2) / se**2``. Perfect associations give signed infinity
     and p=0. Untestable variants (<3 calls or a constant genotype/called
     phenotype) have NaN outputs. The phenotype must be finite. Returns
     ``{"beta", "se", "z", "p"}`` on the standardized scale.
+
+    Genotypes are converted to float64 a tile of columns at a time, so the
+    workspace is about ``n * tile`` doubles rather than ``n * m``.
     """
-    Gd = np.asarray(G, dtype=np.float64)
+    G = np.asarray(G)
     y = np.asarray(y, dtype=float)
-    if Gd.ndim != 2 or y.ndim != 1 or Gd.shape[0] != y.size:
+    if G.ndim != 2 or y.ndim != 1 or G.shape[0] != y.size:
         raise ValueError("G and y must have the same number of samples")
-    if not np.isfinite(y).all() or y.size < 3 or y.std() == 0 or np.isinf(Gd).any():
-        raise ValueError("need a finite nonconstant phenotype, at least 3 samples, and no infinite genotypes")
-    n, m = Gd.shape
+    if not np.isfinite(y).all() or y.size < 3 or y.std() == 0:
+        raise ValueError(_SCAN_INPUT_ERROR)
+    n, m = G.shape
+    # A global shift improves stability without changing any subset's OLS.
+    yc = y - y.mean()
+    tile = max(1, _SCAN_TILE_ELEMENTS // n)
+    r, se, z = (np.empty(m) for _ in range(3))
+    for start in range(0, m, tile):
+        cols = slice(start, start + tile)
+        r[cols], se[cols], z[cols] = _scan_tile(G[:, cols], y, yc)
+    return {"beta": r, "se": se, "z": z, "p": _normal_pvalues(z)}
+
+
+#: Genotype entries converted per ``gwas_scan`` tile (16 MB of float64).
+_SCAN_TILE_ELEMENTS = 2**21
+_SCAN_INPUT_ERROR = ("need a finite nonconstant phenotype, at least 3 samples, "
+                     "and no infinite genotypes")
+
+
+def _scan_tile(G, y, yc):
+    """``(r, se, z)`` for a tile of genotype columns; see :func:`gwas_scan`."""
+    # Column-major, so the per-column reductions over samples run long
+    # contiguous loops even when a large n leaves only a few columns per tile.
+    Gd = np.array(G, dtype=np.float64, order="F")
+    if np.isinf(Gd).any():
+        raise ValueError(_SCAN_INPUT_ERROR)
+    m = Gd.shape[1]
     miss = (Gd < 0) | np.isnan(Gd)
     ok = ~miss
     cen = np.where(miss, 0.0, Gd)
@@ -633,25 +706,20 @@ def gwas_scan(
     cen -= cen.sum(axis=0) / np.maximum(cnt, 1)
     cen[miss] = 0.0
     ss_g = np.einsum("ij,ij->j", cen, cen)
-    # A global shift improves stability without changing any subset's OLS.
-    yc = y - y.mean()
     sum_y = np.einsum("ij,i->j", ok, yc)
     ss_y = np.einsum("ij,i->j", ok, yc * yc) - sum_y**2 / np.maximum(cnt, 1)
     num = cen.T @ yc
     # Constancy is tested exactly on the called values: the subtracted sums
     # above leave roundoff (pseudo-random r) where the data have none.
     valid = (cnt >= 3) & (ss_g > 0) & (ss_y > 0)
-    for start in range(0, m, 4096):
-        cols = slice(start, start + 4096)
-        valid[cols] &= _called_varies(Gd[:, cols], ok[:, cols])
-        valid[cols] &= _called_varies(y[:, None], ok[:, cols])
+    valid &= _called_varies(Gd, ok)
+    valid &= _called_varies(y[:, None], ok)
     r, se, z = (np.full(m, np.nan) for _ in range(3))
     r[valid] = np.clip(num[valid] / np.sqrt(ss_g[valid] * ss_y[valid]), -1.0, 1.0)
     se[valid] = np.sqrt(np.maximum(1 - r[valid]**2, 0) / (cnt[valid] - 2))
     with np.errstate(divide="ignore", invalid="ignore"):
         z[valid] = r[valid] / se[valid]
-    p = _normal_pvalues(z)
-    return {"beta": r, "se": se, "z": z, "p": p}
+    return r, se, z
 
 
 def _shaken_correlation(factor, n_ref: int, chunk_size: int, rng) -> np.ndarray:
@@ -685,7 +753,7 @@ def _shaken_correlation(factor, n_ref: int, chunk_size: int, rng) -> np.ndarray:
 def shake_ld(
     blocks: Sequence[Block],
     n_ref: Optional[int],
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _SEED_SHAKE,
     *,
     chunk_size: Optional[int] = None,
     shrink: float = 0.0,
@@ -723,6 +791,11 @@ def shake_ld(
                                    or chunk_size < 1):
         raise ValueError("chunk_size must be a positive integer")
     supplied, jitter = _factor_options(entries, jitter, factors)
+    if n_ref is not None:
+        for F in supplied:
+            if F is not None and not np.all(np.einsum("ij,ij->i", F, F) > 0):
+                raise ValueError("a supplied factor has a zero row: that variant would have "
+                                 "no panel variance and no defined correlation")
     try:
         shrink = float(shrink)
     except (TypeError, ValueError):

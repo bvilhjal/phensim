@@ -21,6 +21,11 @@ its measurements were taken at.
   both backends honour) and `simulate_genome` (`[0, 2**31)`).
   `simulate_coalescent` and `simulate_split_coalescent` draw replicate seeds
   from a NumPy generator and accept any NumPy seed.
+- In the summary-statistic layer (and `simulate_meta_sumstats`) an omitted
+  `seed` is a fixed `SeedSequence` stream of each function's own, under a
+  private 128-bit root that no ordinary seed or spawned child reaches, so
+  default calls are reproducible and mutually independent. One integer passed to two functions restarts the same
+  stream; see "Seeds and composition" below.
 
 ## Genotype models
 
@@ -56,12 +61,15 @@ probability `mutation_rate`.
 **Coalescent.** `simulate_coalescent` grows a segment until it holds at
 least $m$ common SNPs (MAF above `min_maf`), keeps the first $m$, and cuts
 them into contiguous blocks of `block_size`, dropping any partial final block.
-`simulate_split_coalescent` uses the same target and rounding rule. The first segment is
+`simulate_split_coalescent` uses the same target and rounding rule. Its
+split time targets Hudson's $F_{ST}$ over all segregating sites; on the
+returned SNPs, ascertained on pooled MAF, the estimate is typically a
+little higher. The first segment is
 $\max(1, m/1200)$ Mb long; each retry multiplies it by 1.8, with a fresh
 replicate seed, for up to 7 tries. `simulate_by_mutation_rate` fixes the
 segment instead. The seed fixes the genealogy and `mut_rate` sets the
 density, so the same seed at a higher rate gives more variants on the same
-genealogy. The mutations are redrawn at each rate, so a lower rate's
+genealogy in expectation. The mutations are redrawn at each rate, so a lower rate's
 variants are not a subset of a higher rate's.
 Both coalescent APIs count the derived allele without random flips. The
 MAF filter uses the smaller of the derived and ancestral frequencies;
@@ -134,7 +142,13 @@ inverse-variance weighted combination; on the standardized oracle scale
 $\mathrm{se}_k^2 = 1/n_k$ exactly, so the weights $w_k = n_k/\sum_j n_j$
 collapse inverse-variance, fixed-effect sample-size and beta-based
 weighting into the same estimator, whose variance under zero effects is
-$\sum_k w_k^2/n_k = 1/\sum_k n_k$ (checked by the tests).
+$\sum_k w_k^2/n_k = 1/\sum_k n_k$ (checked by the tests). A supplied noise
+factor $F$ changes marker $j$'s sampling variance to $q_j/n_j$, with
+$q_j = (FF^\top)_{jj}$, and the weights to
+$(n_k/q_k)/\sum_i (n_i/q_i)$; a zero row of $F$ is rejected. A common
+`jitter` scales all variances alike and leaves the weights unchanged. When
+the populations' marginal effects differ, the combination estimates their
+weighted average.
 
 ## The built-in coalescent engine (`phensim._coalescent`)
 
@@ -167,8 +181,13 @@ the same events, so callers never see partial results. Seeds are masked to
 pure-Python fallback draws from NumPy's global RNG, which it saves and
 restores around each kernel call, including when `NUMBA_DISABLE_JIT=1`.
 The msprime backend calls `sim_ancestry`
-and `sim_mutations` on a continuous genome with the binary mutation model,
-using the same seed for both.
+and `sim_mutations` on a continuous genome with the binary mutation model.
+The ancestry seed is the caller's; the mutation seed is derived from it
+(`phensim.genotypes._mutation_seed`, a `SeedSequence` hash into
+$[1, 2^{31})$), so the genealogy is the same at every mutation rate while
+mutation placement stays independent of the coalescent times. Reusing the
+ancestry seed for the mutations, as releases through 1.0.3 did, inflated site
+counts on short nonrecombining segments.
 
 ## Kinship
 
@@ -233,7 +252,15 @@ precision, without the former probability truncation at $10^{-12}$.
 
 **Confounded traits.** $\text{liability} = \sqrt{s}\,v + \sqrt{1-s}\,\ell$,
 where $v$ is the standardized leading eigenvector of $K$ and $\ell$ a
-`simulate_trait` liability that reuses the same eigendecomposition.
+`simulate_trait` liability that reuses the same eigendecomposition. If that
+eigenvector is constant to within $\sqrt{\epsilon}$ of its largest loading,
+with $\epsilon$ the precision of $K$,
+(for example $K = aI + bJ$), it is the intercept rather than structure, and
+the function asks for an explicit `environment`. Supplied environments and
+exposures, like every component the trait simulators standardize, must
+vary by more than $n\epsilon$ relative to their largest magnitude:
+centering a constant leaves roundoff, which would otherwise standardize to
+an arbitrary $\pm1$ pattern.
 Before standardization, the leading eigenvector's largest-magnitude loading
 is made positive. This fixes the axis's sign, but tied eigenvalues and the
 background eigenbasis still preclude a general cross-LAPACK seed guarantee.
@@ -274,8 +301,20 @@ The signal always uses $R$.
 
 **Two GWAS.** `simulate_sumstats_pair` draws $z_a$ and then $z_b$ in each
 block, setting $\varepsilon_b = F(\rho z_a + \sqrt{1-\rho^2} z_b)/\sqrt{n_b}$.
-The cross-covariance is $\rho R / \sqrt{n_a n_b}$. $\rho$ is the
-sampling-noise correlation, not the fraction of overlapping participants.
+The cross-covariance is $\rho R / \sqrt{n_a n_b}$, or $\rho FF^\top/\sqrt{n_a n_b}$
+with supplied factors. $\rho$ is the sampling-noise correlation, not the
+fraction of overlapping participants.
+
+**Seeds and composition.** The conditional law $\hat\beta \mid \beta$
+requires noise independent of the effects. Each function here draws from
+its own default stream when `seed` is omitted. The same integer passed to
+`simulate_effects` and `simulate_sumstats` restarts one stream: dense
+effects under identity LD then equal $\sqrt{h^2}\,z/\lVert z\rVert$ and
+the noise $z/\sqrt n$, the same vector $z$. The marginal signal is inflated
+and a score built from the GWAS effects reaches the genetic $R^2$
+ceiling. Through 1.0.3 every omitted seed was 0, so composing default calls
+did exactly this. Pass one `Generator` through both calls, or distinct
+integers.
 
 **Effects.** `simulate_effects` draws a shape (`sparse`, `polygenic`,
 `equal` or `maf`) and rescales it so that $\beta^\top R \beta = h^2$
@@ -293,10 +332,16 @@ There are two layouts:
 
 `genetic_correlation` returns
 $\beta_a^\top R \beta_b / \sqrt{\beta_a^\top R\beta_a \cdot \beta_b^\top R\beta_b}$.
+It requires positive-semidefinite LD, like `simulate_effects`: positive
+variances alone do not bound the ratio, and thresholded LD gave values
+above one. Raw blocks are factored on each call; pass `prepare_blocks`
+output to check once.
 
 **Reference panels.** `shake_ld` draws $X = ZF^\top$ with `n_ref` rows,
 standardizes the columns as $(X - \bar X)/\mathrm{sd}(X)$, and returns
-$(1-s)X^\top X/n_{\mathrm{ref}} + sI$. The diagonal is 1 to roundoff.
+$(1-s)X^\top X/n_{\mathrm{ref}} + sI$. The diagonal is 1 to roundoff. A
+supplied factor with a zero row, which would leave a variant without panel
+variance, is rejected.
 `chunk_size` accumulates the same draws in row chunks with a Chan
 one-pass update, bounding memory at $O(\text{chunk} \cdot k + k^2)$.
 
@@ -458,8 +503,9 @@ whose bibliography overlaps this list.
   of Human Genetics* 91:1011–1021.
 - Sved, J. A. (1971). Linkage disequilibrium and homozygosity of chromosome
   segments in finite populations. *Theoretical Population Biology* 2:125–141.
-- Wharrie, S. et al. (2023). HAPNEST: simulating biobank-scale genomic and
-  phenotypic data. *Bioinformatics* 39:btad535.
+- Wharrie, S. et al. (2023). HAPNEST: efficient, large-scale generation and
+  evaluation of synthetic datasets for genotypes and phenotypes.
+  *Bioinformatics* 39:btad535.
 - Yang, J. et al. (2010). Common SNPs explain a large proportion of the
   heritability for human height. *Nature Genetics* 42:565–569.
 - Zeng, J. et al. (2018). Signatures of negative selection in the genetic

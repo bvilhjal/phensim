@@ -78,7 +78,9 @@ Which model to use depends on what the method under test assumes about LD.
 AR(1) and haplotype blocks are cheap, and their block boundaries are known
 exactly, which makes them a good choice for unit tests and for methods that
 take LD blocks as given. On the other hand, their LD stops at the block
-edges, and within a block it decays at one fixed rate. A method that is
+edges. Within an AR(1) block it decays at one fixed rate. A haplotype block
+copies whole founder haplotypes, so all its pairs of sites are alike in
+expectation and its LD does not decay with distance inside the block. A method that is
 sensitive to how LD decays with distance, such as one that chooses an LD
 window, can therefore look better on block LD than on real data. In
 practice, we recommend developing against AR(1) blocks and then checking
@@ -125,8 +127,9 @@ length is set by `generations` and the map: junctions occur at rate
 `chromosome` labels.
 
 For LD that comes from a genealogy, `simulate_split_coalescent` splits K
-populations at the time that gives the requested F_ST and can add an
-admixed population. It needs msprime; for any other demography, use
+populations at the time whose expected Hudson F_ST over all segregating
+sites is the requested value (the returned SNPs, ascertained on pooled MAF,
+read slightly higher) and can add an admixed population. It needs msprime; for any other demography, use
 msprime directly.
 
 ```python
@@ -249,6 +252,10 @@ beta = phensim.simulate_effects(ld, h2=0.3, n_causal=50, seed=1)
 beta = phensim.simulate_effects(ld, h2=0.3, p=0.01, seed=1)    # each variant causal w.p. p
 bhat = phensim.simulate_sumstats(beta, ld, n=50_000, seed=2)   # R beta + N(0, R/n)
 
+# effects and noise above use different seeds; one integer for both would
+# reuse a random vector (noise parallel to the truth). One Generator also works:
+# rng = np.random.default_rng(1); simulate_effects(..., seed=rng); simulate_sumstats(..., seed=rng)
+
 # two traits: shared causal variants with correlated effects, each at its own h2
 b1, b2 = phensim.simulate_effects_pair(ld, 0.3, 0.5, rho=0.6, p=0.05, seed=3)
 b1, b2 = phensim.simulate_effects_pair(ld, rho=0.8, n_causal=(400, 200), n_shared=100, seed=3)
@@ -288,7 +295,7 @@ under the population `R`.
 ## Families and kinship
 
 ```python
-ids, father, mother = phensim.simulate_pedigree(n_founder_pairs=150, gens=3, seed=1)
+ids, father, mother = phensim.simulate_pedigree(n_founder_pairs=150, gens=3, seed=1)  # gens is a maximum
 A = phensim.kinship_from_pedigree(ids, father, mother)     # 2 x kinship, with inbreeding
 a, diagA = phensim.mendelian_draw(ids, father, mother, seed=2)   # a ~ N(0, A), O(n) storage
 years = phensim.pedigree_birth_times(ids, father, mother)
@@ -322,10 +329,20 @@ simulated effects in PLINK 1.9 `--score`, name `G` as the scored allele; to
 get the same dosages back from `--recode A`, pass a variant-ID/`G` file to
 `--recode-allele` (see [technical.md](technical.md#plink-output)).
 
+Trait `effects` multiply standardized genotypes, not dosages. To reproduce
+the simulated score `q` in PLINK, divide each effect by its dosage SD in the
+training genotypes (`G[:, causal].std(0)`), add the `sum` modifier (PLINK
+1.9 otherwise averages over alleles) and center the resulting `SCORESUM`.
+For complete genotypes this recovers `q` to rounding; scoring the effects
+as returned does not.
+
 ## Reproducibility
 
 - Every simulator takes `seed`: an integer, `None`, or a
-  `numpy.random.Generator` whose stream continues across calls.
+  `numpy.random.Generator` whose stream continues across calls. Give
+  composed calls distinct integers or one Generator. In the summary-statistic
+  functions an omitted seed is a fixed stream of each function's own, so
+  default calls do not share draws.
 - Two coalescent functions take integer seeds only, because the seed fixes
   the genealogy: `simulate_by_mutation_rate` needs `[1, 2**31)` (the built-in
   kernel would otherwise alias large seeds), and `simulate_genome` takes

@@ -275,7 +275,8 @@ def test_msprime_site_frequency_spectrum():
     def reference(seed):
         ts = msprime.sim_ancestry(n, ploidy=2, population_size=10_000, sequence_length=L,
                                   recombination_rate=1e-8, discrete_genome=False, random_seed=seed)
-        ts = msprime.sim_mutations(ts, rate=1e-8, discrete_genome=False, random_seed=seed,
+        ts = msprime.sim_mutations(ts, rate=1e-8, discrete_genome=False,
+                                   random_seed=seed + 100_000,  # never the ancestry seed
                                    model=msprime.BinaryMutationModel())
         H = ts.genotype_matrix()
         return (H[:, 0::2] + H[:, 1::2]).T
@@ -287,3 +288,21 @@ def test_msprime_site_frequency_spectrum():
     assert abs(S_b - S_r) / S_r < 0.10
     assert np.abs(sfs_b[:6] - sfs_r[:6]).max() < 0.02
     assert np.abs(sfs_b - sfs_r).sum() < 0.15
+
+
+@pytest.mark.slow
+def test_msprime_site_counts_match_the_conditional_tree_length():
+    # Given the tree, the site count is Poisson(mu * L * tree length). Reusing
+    # the ancestry seed for mutations gave a residual of +.23 (SE .02) here.
+    msprime = pytest.importorskip("msprime")
+    from phensim.genotypes import _coalescent_dosages
+    L, mu, reps = 2500, 1e-8, 2000
+    residual = np.empty(reps)
+    for s in range(1, reps + 1):
+        dos, _af = _coalescent_dosages(2, L, recomb_rate=0.0, mut_rate=mu, Ne=10_000,
+                                       seed=s, backend="msprime")
+        ts = msprime.sim_ancestry(samples=2, ploidy=2, population_size=10_000,
+                                  recombination_rate=0.0, sequence_length=L,
+                                  discrete_genome=False, random_seed=s)
+        residual[s - 1] = dos.shape[1] - mu * L * ts.first().total_branch_length
+    assert abs(residual.mean()) < 4 * residual.std(ddof=1) / np.sqrt(reps)

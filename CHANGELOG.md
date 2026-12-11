@@ -6,8 +6,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Seeded outputs change in three places, listed first below:
+summary-statistic calls that omit `seed`, the msprime coalescent backend,
+and the `meta` and `weights` of `simulate_meta_sumstats` when noise
+`factors` are supplied. Explicit integer and Generator seeds elsewhere,
+including every family parity draw, are unchanged.
+
+### Fixed
+
+- Summary-statistic functions that omit `seed` no longer share one stream.
+  Every omitted seed was 0, so `simulate_effects` and `simulate_sumstats`
+  called with defaults drew the same normal vector: with dense effects
+  under identity LD the GWAS noise was parallel to the truth, which
+  inflated the marginal signal (2.04x in the review's dense check) and let
+  a score built from the GWAS effects
+  reach the genetic R² ceiling (0.30 instead of 0.236 in the review's
+  check). Each of `simulate_gaussian_individuals`, `simulate_effects`,
+  `simulate_effects_pair`, `simulate_sumstats`, `simulate_sumstats_pair`,
+  `shake_ld` and `simulate_meta_sumstats` now defaults to a fixed
+  `SeedSequence` stream of its own, under a private 128-bit root that no
+  ordinary seed or spawned child reaches. One
+  integer passed to two functions still restarts one stream; the docs now
+  say so and recommend one Generator or distinct integers.
+- The msprime backend (`simulate_coalescent`, `simulate_by_mutation_rate`,
+  `simulate_genome`, `simulate_split_coalescent`) seeded `sim_mutations`
+  with the ancestry seed, which coupled mutation placement to the
+  coalescent times and inflated site counts on short nonrecombining
+  segments (+0.18 sites on a 1.0 expectation for one diploid). The mutation
+  seed is now derived from the ancestry seed, so a seed still fixes the
+  genealogy across mutation rates. Integer-seeded msprime draws change;
+  bipred's hand-maintained `msprime-v2` cache tag needs a bump, and
+  multipgs' msprime-based end-to-end results will move, when their phensim
+  pins move. The built-in engine's draws are unchanged.
+- `genetic_correlation` checks that raw LD blocks are positive
+  semidefinite, as `simulate_effects` does. Thresholded LD returned
+  "correlations" above one (1.167 in the review).
+- `simulate_meta_sumstats` weights by inverse variance when noise
+  `factors` are supplied: marker `j` has variance `(F F')_jj / n_j`, not
+  `1 / n_j`. Sample-size weights were wrong for non-unit factor rows
+  (weights .5/.5 instead of .8/.2 for factors `I` and `2I`). A zero factor
+  row raises. It also accepts a mix of scalar and per-variant sample sizes.
+- Trait simulators refuse constant components. Centering a constant
+  exposure left roundoff that standardized to an arbitrary ±1 pattern, so
+  `simulate_gxe_trait` built an interaction collinear with the additive
+  QTL and `simulate_confounded_trait` returned negligible structure
+  variance. A constant leading kinship eigenvector (e.g. `K = aI + bJ`) now
+  asks for an explicit `environment` instead of becoming arbitrary
+  structure.
+- `shake_ld` rejects a supplied factor with a zero row, which returned a
+  zero diagonal.
+- `simulate_admixed` rejects more than 128 ancestries; local-ancestry labels
+  are int8 and index 128 wrapped to -128.
+- `n_eff_case_control` requires finite counts; infinite cases returned 4x the
+  controls and NaN propagated.
+- `simulate_pedigree` warns when sibling exclusion ends the lineage before
+  `gens` generations; the pedigree and draw order are unchanged.
+- `benchmarks/ld_decay_validation.py` no longer claims backend agreement
+  when msprime is absent, and seeds its msprime mutations separately.
+
 ### Changed
 
+- `gwas_scan` converts genotypes to float64 in column tiles of about 16 MB
+  instead of the whole panel: peak traced memory fell from 218 to 55 MB on
+  2,048 x 4,096 int8 calls, 520 to 54 MB at 20,000 x 1,000 and 860 to
+  80 MB at 1,000,000 x 32. Tiles are column-major, so the narrow tiles of
+  biobank sample sizes run no slower (0.30 s against 0.43 s at
+  1,000,000 x 32). Outputs agree to roundoff (within 1.2e-14).
+- `simulate_genome` fills its output in place instead of holding every
+  chromosome until a final concatenation: peak traced memory fell from 63
+  to 37 MB at 1,000 x 22,000 over 22 chromosomes, with identical output.
+- Documentation: the guide explains how to score simulated effects in
+  PLINK (divide by the training dosage SD, `sum`, center) and restricts the
+  fixed LD-decay statement to AR(1) blocks (haplotype-block LD does not
+  decay within a block). The guide, technical reference and docstrings note
+  that `simulate_split_coalescent`'s `fst` is the demographic target, which
+  ascertained SNPs overestimate slightly, and the technical reference and
+  `simulate_by_mutation_rate` that a higher mutation rate gives more
+  variants in expectation. The
+  report qualifies the null-scan calibration (λ_GC says nothing about the
+  far tail; a nominal 5e-8 test rejects at 1.5e-7 with 200 calls) and
+  `gwas_scan` documents exact Student tails, `df = (1 - beta**2) / se**2`.
+  Corrected the HAPNEST reference title.
 - The README opens with an install note and a first simulation that shows
   both routes to GWAS results, and lists the modules in one table; the
   per-function detail it repeated now lives only in the guide. Every guide

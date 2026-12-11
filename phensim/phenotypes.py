@@ -42,10 +42,22 @@ def _grm(G: np.ndarray) -> np.ndarray:
     return grm(G)
 
 
-def _standardized(x: np.ndarray) -> np.ndarray:
+def _standardized(x: np.ndarray, rtol: Optional[float] = None) -> np.ndarray:
+    """``(x - mean) / sd``, refusing a constant or non-finite ``x``.
+
+    Centering a constant leaves roundoff, whose positive SD would
+    standardize to an arbitrary +-1 pattern. So ``x`` counts as constant
+    when its SD is within ``rtol * max|x|``; the default ``n * eps`` bounds
+    the summation error of the mean and keeps genuine small variation.
+    """
+    x = np.asarray(x, dtype=float)
+    if not np.isfinite(x).all():
+        raise ValueError("cannot standardize a non-finite component")
+    if rtol is None:
+        rtol = x.size * np.finfo(float).eps
     sd = x.std()
-    if not np.isfinite(sd) or sd <= 0:
-        raise ValueError("cannot standardize a constant or non-finite component")
+    if not sd > rtol * np.abs(x).max():
+        raise ValueError("cannot standardize a constant component")
     return (x - x.mean()) / sd
 
 
@@ -383,7 +395,14 @@ def simulate_confounded_trait(
         K = _grm(Gd) if K is None else _trait_kinship(K, Gd.shape[0])
         lam, U = np.linalg.eigh(K)
         axis = U[:, -1]
-        lead = _standardized(axis if axis[np.argmax(np.abs(axis))] >= 0 else -axis)
+        try:
+            # An eigenvector carries O(eps / gap) error, hence the looser
+            # tolerance; a constant axis is the intercept, not structure.
+            lead = _standardized(axis if axis[np.argmax(np.abs(axis))] >= 0 else -axis,
+                                 rtol=np.sqrt(np.finfo(U.dtype).eps))
+        except ValueError:
+            raise ValueError("the leading kinship eigenvector is constant (an intercept, "
+                             "e.g. K = a I + b J); pass the structure axis as environment") from None
         eigendecomposition = (lam, U)
     else:
         lead = np.asarray(environment, dtype=float)
@@ -612,8 +631,9 @@ def n_eff_case_control(n_case, n_control):
     """
     n_case = np.asarray(n_case, dtype=float)
     n_control = np.asarray(n_control, dtype=float)
-    if np.any(n_case <= 0) or np.any(n_control <= 0):
-        raise ValueError("n_case and n_control must be positive")
+    if (not np.isfinite(n_case).all() or not np.isfinite(n_control).all()
+            or np.any(n_case <= 0) or np.any(n_control <= 0)):
+        raise ValueError("n_case and n_control must be finite and positive")
     n = 4.0 / (1.0 / n_case + 1.0 / n_control)
     return float(n) if n.ndim == 0 else n
 

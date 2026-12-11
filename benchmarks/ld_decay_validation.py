@@ -70,10 +70,12 @@ def run_numba(seed):
 
 def run_msprime(seed):
     import msprime
+
+    from phensim.genotypes import _mutation_seed  # never the ancestry seed
     ts = msprime.sim_ancestry(samples=N, ploidy=2, population_size=NE,
                               recombination_rate=REC, sequence_length=L,
                               discrete_genome=False, random_seed=seed)
-    mts = msprime.sim_mutations(ts, rate=MU, random_seed=seed, discrete_genome=False,
+    mts = msprime.sim_mutations(ts, rate=MU, random_seed=_mutation_seed(seed), discrete_genome=False,
                                 model=msprime.BinaryMutationModel())
     H = mts.genotype_matrix()
     return (H[:, 0::2] + H[:, 1::2]).T, np.asarray(mts.tables.sites.position, dtype=float)
@@ -142,12 +144,17 @@ def main():
               f"median {np.median(rel_s):.1%}")
 
     print("\nWhat this does and does not establish:")
-    print("  + the built-in engine's recombination-driven LD matches an")
-    print("    independent implementation of the same model (msprime) across")
-    print("    three orders of magnitude of physical distance;")
-    print("  + and both match Hill-Weir, the analytic neutral-equilibrium")
-    print("    expectation, to within the MAF ascertainment. So the LD is")
-    print("    right *for the model*: it is not a simulator artifact.")
+    if ok.any():
+        print("  + the built-in engine's recombination-driven LD is compared")
+        print("    with an independent implementation of the same model")
+        print("    (msprime) across three orders of magnitude of physical")
+        print("    distance; read the agreement line above;")
+        print("  + both are compared with Hill-Weir, the analytic neutral-")
+        print("    equilibrium expectation, up to the MAF ascertainment.")
+    else:
+        print("  + the built-in engine is compared with Hill-Weir, the analytic")
+        print("    neutral-equilibrium expectation, up to the MAF ascertainment;")
+        print("  ? msprime was absent, so no independent-backend comparison ran.")
     print("  - the model is a single constant-Ne neutral population. Real")
     print("    European LD is inflated at long range by the out-of-Africa")
     print("    bottleneck and depleted at short range by recent explosive")

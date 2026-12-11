@@ -40,9 +40,11 @@ def simulate_pedigree(
     couple has 2-4 children, and with probability ``remarry`` the father
     has one further child with a new founder partner, which is what
     produces half-siblings. People sharing any recorded parent are never
-    paired. ltpred's ``simulate_pedigree`` delegates here; the RNG call
-    sequence is that of its original implementation, so seeds reproduce
-    the pedigrees behind its committed register benchmarks.
+    paired, so ``gens`` is a maximum: when every remaining pair is a sibling
+    pair the lineage ends early, with a ``RuntimeWarning`` (likely with few
+    founder couples). ltpred's ``simulate_pedigree`` delegates here; the RNG
+    call sequence is that of its original implementation, so seeds
+    reproduce the pedigrees behind its committed register benchmarks.
     """
     if (isinstance(n_founder_pairs, (bool, np.bool_))
             or not isinstance(n_founder_pairs, (int, np.integer))
@@ -87,6 +89,13 @@ def simulate_pedigree(
                 if fa is not None and (fa in (fb, mb) or ma in (fb, mb)):
                     continue
                 couples.append((a, b))
+            if not couples:
+                # Later generations would draw nothing: stopping keeps the
+                # RNG sequence and the pedigree unchanged.
+                warnings.warn(f"the pedigree ended after {g} of {gens} generations of "
+                              "descendants: no non-sibling pair remained", RuntimeWarning,
+                              stacklevel=2)
+                break
         next_children = []
         for fa, mo in couples:
             for _ in range(int(rng.integers(2, 5))):

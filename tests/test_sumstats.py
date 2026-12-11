@@ -288,3 +288,72 @@ def test_float32_ld_is_judged_at_float32_precision():
         phensim.prepare_blocks(blocks)
         for consume in _consumers(blocks):
             consume()
+
+
+def _identity_ld(m, width=64):
+    return phensim.prepare_blocks([(np.eye(width), np.arange(i, i + width))
+                                   for i in range(0, m, width)])
+
+
+def test_omitted_seeds_keep_effects_and_noise_independent():
+    # A shared stream made the noise of dense effects under identity LD
+    # parallel to the truth (inflated signal, R^2 at the genetic ceiling).
+    m, n = 4096, 50_000
+    ld = _identity_ld(m)
+    beta = simulate_effects(ld, h2=0.3, architecture="polygenic")
+    noise = (simulate_sumstats(beta, ld, n) - beta) * np.sqrt(n)
+    assert abs(np.corrcoef(beta, noise)[0, 1]) < 4 / np.sqrt(m)
+    np.testing.assert_array_equal(beta, simulate_effects(ld, h2=0.3, architecture="polygenic"))
+    b1, b2 = phensim.simulate_effects_pair(ld, 0.3, 0.3, rho=0.0, p=1.0)
+    h1, h2 = simulate_sumstats_pair(b1, b2, ld, n)
+    for b, h in ((b1, h1), (b2, h2)):
+        assert abs(np.corrcoef(b, h - b)[0, 1]) < 4 / np.sqrt(m)
+
+
+def test_default_streams_are_distinct_and_integers_unchanged():
+    from phensim import sumstats as ss
+    defaults = [ss._SEED_GAUSSIAN, ss._SEED_EFFECTS, ss._SEED_EFFECTS_PAIR,
+                ss._SEED_SUMSTATS, ss._SEED_SUMSTATS_PAIR, ss._SEED_SHAKE]
+    first = {np.random.default_rng(s).random() for s in defaults}
+    assert len(first) == len(defaults)
+    # Disjoint from ordinary integers, their spawned children (NumPy's
+    # parallel idiom) and k << 128, which equals SeedSequence(0).spawn()[k].
+    others = [np.random.SeedSequence(i) for i in range(64)]
+    others += [child for i in range(4) for child in np.random.SeedSequence(i).spawn(16)]
+    others += [np.random.SeedSequence(k << 128) for k in range(16)]
+    assert first.isdisjoint({np.random.default_rng(s).random() for s in others})
+    # An explicit integer keeps its historical stream (sibling parity).
+    z = np.random.default_rng(0).standard_normal(128)
+    beta = simulate_effects(_identity_ld(128), h2=0.3, architecture="polygenic", seed=0)
+    np.testing.assert_allclose(beta, z * np.sqrt(0.3 / (z @ z)), rtol=1e-12)
+
+
+def test_genetic_correlation_rejects_indefinite_raw_ld():
+    # Zeroing the .5 of a valid (.8, .8, .5) correlation leaves eigenvalue -0.131,
+    # for which these effects gave a "correlation" of 1.131.
+    R = np.array([[1., .8, .8], [.8, 1., 0.], [.8, 0., 1.]])
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        phensim.genetic_correlation([1., 0., 0.], [0., 1., 1.], [(R, np.arange(3))])
+
+
+@pytest.mark.parametrize("chunk_size", [None, 4])
+def test_shake_ld_rejects_zero_factor_rows(chunk_size):
+    with pytest.raises(ValueError, match="zero row"):
+        shake_ld([(np.eye(3), np.arange(3))], 10, factors=[np.diag([1., 0., 1.])],
+                 chunk_size=chunk_size)
+
+
+def test_gwas_scan_tiles_match_one_pass(monkeypatch):
+    rng = np.random.default_rng(5)
+    G = rng.integers(0, 3, size=(300, 50)).astype(np.int8)
+    G[rng.random(G.shape) < 0.05] = -9
+    G[:, 7] = 1
+    y = rng.standard_normal(300)
+    whole = gwas_scan(G, y)
+    monkeypatch.setattr(phensim.sumstats, "_SCAN_TILE_ELEMENTS", 300 * 7)
+    for genotypes in (G, np.asfortranarray(np.where(G < 0, np.nan, G).astype(float))):
+        tiled = gwas_scan(genotypes, y)
+        for key in whole:
+            np.testing.assert_allclose(tiled[key], whole[key], rtol=1e-12, atol=1e-15,
+                                       equal_nan=True)
+    assert np.isnan(whole["beta"][7])

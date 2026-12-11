@@ -278,3 +278,9 @@ def test_simulate_pedigree_zero_gens_is_founders_only():
         n_founder_pairs=2, gens=0, seed=1)
     assert ids == ["p0", "p1", "p2", "p3"]
     assert father == [None] * 4 and mother == [None] * 4
+
+
+def test_pedigree_warns_when_the_lineage_ends_early():
+    with pytest.warns(RuntimeWarning, match="ended after 1 of 3"):
+        ids, father, mother = simulate_pedigree(2, 3, seed=0)
+    assert len(ids) == len(father) == len(mother)
