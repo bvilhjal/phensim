@@ -157,7 +157,15 @@ def test_effects_pair_match_bipred_shared_architectures(p, rg):
     expected = bipred_sim_effects(p, rg, np.random.default_rng(7))
     got = phensim.simulate_effects_pair(BLOCKS, 0.5, 0.5, rg, p=p, seed=np.random.default_rng(7))
     np.testing.assert_array_equal(got, expected)
-    assert phensim.genetic_correlation(*got, BLOCKS) == gv(*got) / np.sqrt(gv(got[0], got[0]) * gv(got[1], got[1]))
+    a, b = expected
+    correlation = phensim.genetic_correlation(*got, BLOCKS)
+    if np.count_nonzero(a) == 1:
+        # With one shared causal SNP the sign fixes the correlation. The
+        # covariance ratio can round just outside [-1, 1] on some BLAS builds.
+        assert -1 <= correlation <= 1
+        assert correlation == pytest.approx(np.sign(a @ b), abs=2 * np.finfo(float).eps)
+    else:
+        assert correlation == gv(a, b) / np.sqrt(gv(a, a) * gv(b, b))
 
 
 @pytest.mark.parametrize("counts", [(30, 30, 12, 0.7), (50, 20, 20, -0.4), (10, 25, 0, 0.5)])
