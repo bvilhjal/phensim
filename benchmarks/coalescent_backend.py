@@ -196,7 +196,8 @@ def run_memory(args):
 def _run_mem_child(backend, n, seq_len):
     """Run one peak-RSS measurement in a clean subprocess; parse its one line."""
     env = dict(os.environ, COALESCENT_MEM_CHILD="1", OPENBLAS_NUM_THREADS="1",
-               OMP_NUM_THREADS="1", NUMBA_NUM_THREADS="1")
+               OMP_NUM_THREADS="1", NUMBA_NUM_THREADS="1",
+               MKL_NUM_THREADS="1", VECLIB_MAXIMUM_THREADS="1")
     out = subprocess.run([sys.executable, os.path.abspath(__file__),
                           backend, str(n), repr(seq_len)],
                          env=env, capture_output=True, text=True)

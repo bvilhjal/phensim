@@ -14,6 +14,7 @@ eigendecomposition between its default axis and the background.
 
 from __future__ import annotations
 
+import math
 import warnings
 from statistics import NormalDist
 from typing import Optional, Union
@@ -21,7 +22,7 @@ from typing import Optional, Union
 import numpy as np
 
 from phensim._common import norm_isf
-from phensim.kinship import _called_standardized
+from phensim.kinship import _called_standardized, _tile_width
 
 __all__ = [
     "simulate_trait",
@@ -68,10 +69,13 @@ def _trait_genotypes(G):
     G = np.asarray(G)
     if G.dtype.kind not in "iuf":
         G = np.asarray(G, dtype=np.float64)
-    if (G.ndim != 2 or G.shape[0] < 2 or G.shape[1] == 0
-            or (G.dtype.kind == "f" and not np.isfinite(G).all())):
-        raise ValueError("G must be a finite matrix with at least two samples and one variant")
-    if G.min() < 0 or G.max() > 2:
+    invalid = "G must be a finite matrix with at least two samples and one variant"
+    if G.ndim != 2 or G.shape[0] < 2 or G.shape[1] == 0:
+        raise ValueError(invalid)
+    lo, hi = G.min(), G.max()
+    if not np.isfinite(lo) or not np.isfinite(hi):
+        raise ValueError(invalid)
+    if lo < 0 or hi > 2:
         raise ValueError("trait genotypes must be complete dosages in [0, 2]")
     return G
 
@@ -102,7 +106,12 @@ def _scaled_score(Z, effects, variance):
     """Scale the coefficients and their score together on the liability scale."""
     score = Z @ effects
     sd = score.std()
-    if not np.isfinite(sd) or sd <= 0:
+    # Opposite columns can cancel down to roundoff. Bound the scale before
+    # cancellation by the sum of the RMS contributions, also for G x E.
+    n, k = Z.shape
+    rms = np.sqrt(np.einsum("ij,ij->j", Z, Z) / n)
+    tol = (n + k) * np.finfo(float).eps * (rms @ np.abs(effects))
+    if not np.isfinite(sd) or sd <= tol:
         raise ValueError("positive QTL/interaction variance requires a nonconstant causal score")
     factor = np.sqrt(variance) / sd
     return score * factor, effects * factor
@@ -179,18 +188,26 @@ def _draw_background(factor, variance: float, rng) -> np.ndarray:
     return np.sqrt(variance) * (marker_scale * (Z @ w) + common_scale * common)
 
 
-def _draw_background_blocked(G, variance, rng, block_size):
-    """Same factor and innovations as the dense draw, accumulated in tiles."""
+def _draw_backgrounds(G, variance, rng, block_size=None, count=1):
+    """Share each factor tile, preserving marker-then-scalar draw order."""
     n, m = G.shape
-    w, common = rng.standard_normal(m), rng.standard_normal()
-    score, ss = np.zeros(n), 0.0
+    if block_size is None:
+        block_size = _tile_width(n)
+        if m <= block_size:
+            factor = _background_factor(G)
+            return [_draw_background(factor, variance, rng) for _ in range(count)]
+    draws = [(rng.standard_normal(m), rng.standard_normal()) for _ in range(count)]
+    scores, ss = np.zeros((count, n)), 0.0
     for start in range(0, m, block_size):
         Z, _ = _called_standardized(G[:, start:start + block_size])
-        score += Z @ w[start:start + block_size]
+        for score, (w, _) in zip(scores, draws):
+            score += Z @ w[start:start + block_size]
         ss += np.einsum("ij,ij->", Z, Z)
+        del Z
     if not np.isfinite(ss) or ss <= 0:
         raise ValueError("no polymorphic genotype variance for a genetic background")
-    return np.sqrt(variance) * (np.sqrt((n - 1) / ss) * score + common / np.sqrt(n))
+    return [np.sqrt(variance) * (np.sqrt((n - 1) / ss) * score + common / np.sqrt(n))
+            for score, (_, common) in zip(scores, draws)]
 
 
 def simulate_trait(
@@ -218,7 +235,8 @@ def simulate_trait(
     (same absolute effect per causal variant -- deterministic per-locus
     power). Automatic causal selection samples only columns that vary
     across the supplied samples, capped at the number available. Explicit
-    ``causal`` indices must all vary; constant columns raise ``ValueError``.
+    ``causal`` indices must all vary. A positive QTL variance also requires
+    a score that varies beyond rounding error, even if all loci vary.
     Returns standardized ``y`` and raw ``liability = u + q + e``.
     ``effects`` act on the centred, unit-SD causal genotype columns and
     reconstruct ``q`` on the liability scale. Divide them by
@@ -235,10 +253,10 @@ def simulate_trait(
     eigenvalues beyond roundoff warn and are set to zero, and a K with no
     positive eigenvalue raises. Component variances target h2;
     finite-sample variances and covariances need not give an exactly
-    realized heritability. G must be complete. With ``K=None``, setting
-    ``genotype_block_size`` bounds the float64 working matrix to that many
-    variants. This keeps the same innovations and covariance, with only
-    summation roundoff differences from the default dense factor.
+    realized heritability. G must be complete. With ``K=None``, the
+    background factor uses tiles of up to 16 MiB (at least one variant).
+    Set ``genotype_block_size`` to choose their width in variants. Tile
+    widths change summation roundoff but preserve innovations and covariance.
     """
     return _simulate_trait(
         G, h2=h2, n_causal=n_causal, architecture=architecture,
@@ -288,13 +306,9 @@ def _simulate_trait(
             raise ValueError(
                 "a positive-QTL architecture requires at least one causal variant")
 
-    u = np.zeros(n)
     if h2_bg > 0:
         if K is None:
-            if genotype_block_size is None:
-                u = _draw_background(_background_factor(Gd), h2_bg, rng)
-            else:
-                u = _draw_background_blocked(Gd, h2_bg, rng, genotype_block_size)
+            u, = _draw_backgrounds(Gd, h2_bg, rng, genotype_block_size)
         else:
             K = _trait_kinship(K, n)
             if eigendecomposition is None:
@@ -302,6 +316,8 @@ def _simulate_trait(
             lam, U = eigendecomposition
             lam = _psd_spectrum(lam)
             u = U @ (np.sqrt(lam * h2_bg) * rng.standard_normal(n))
+    else:
+        u = np.zeros(n)
 
     causal = _causal_indices(Gd, n_causal, causal, rng)
     if h2_qtl > 0 and causal.size == 0:
@@ -519,9 +535,7 @@ def simulate_correlated_traits(
         raise ValueError(
             "correlated-trait architectures require at least one causal variant")
     rng = np.random.default_rng(seed)
-    factor = _background_factor(G)
-    shared = _draw_background(factor, 1.0, rng)
-    idio = _draw_background(factor, 1.0, rng)
+    shared, idio = _draw_backgrounds(G, 1.0, rng, count=2)
 
     n = G.shape[0]
     causal = _causal_indices(G, n_causal, None, rng)
@@ -569,14 +583,11 @@ def ascertain_case_control(
 ) -> dict:
     """Sample exact case/control counts from a liability-threshold trait.
 
-    ``trait`` is the dict from :func:`simulate_binary_trait` (or any dict
-    with ``case_control`` and ``liability``). Cases and controls are drawn
-    without replacement to the *exact* requested counts -- the
-    all-cases-plus-k-controls register design and the balanced cohort, the
-    two ascertainment schemes every case/control method faces. Returns
-    ``{"index", "case_control", "liability"}`` aligned to the sampled
-    participants; raises ``ValueError`` when the population holds fewer
-    cases or controls than requested.
+    ``trait`` is a 0/1 vector or a dict with ``case_control`` and
+    ``liability`` as returned by :func:`simulate_binary_trait`. The draw
+    is without replacement. Returns ``index`` and ``case_control`` in
+    sample order, plus ``liability`` for a dict input. Raises ``ValueError``
+    when the population holds fewer cases or controls than requested.
     """
     if isinstance(trait, dict):
         if "case_control" not in trait or "liability" not in trait:
@@ -669,6 +680,16 @@ def h2_liability(h2_observed, prevalence, *, prop_cases=None):
     # Avoid forming 1-K: Phi^-1(1-K) = -Phi^-1(K), including tiny K.
     t = -nd.inv_cdf(K)
     z = nd.pdf(t)
-    factor = (K * (1.0 - K)) ** 2 / (z * z * P * (1.0 - P))
-    h2 = np.asarray(h2_observed, dtype=float) * factor
+    numerator = (K * (1.0 - K)) ** 2
+    denominator = z * z * P * (1.0 - P)
+    h2 = np.asarray(h2_observed, dtype=float)
+    if min(numerator, denominator) >= np.finfo(float).tiny:
+        # Keep the original operation order on the ordinary scale.
+        h2 = h2 * (numerator / denominator)
+    else:
+        # Recover K / phi(t) in log space before either square underflows.
+        # Apply the scale twice so its square need never be representable.
+        ratio = math.exp(math.log(K) + 0.5 * t * t) * math.sqrt(2 * math.pi)
+        scale = ratio * (1.0 - K) / math.sqrt(P * (1.0 - P))
+        h2 = h2 * scale * scale
     return float(h2) if h2.ndim == 0 else h2

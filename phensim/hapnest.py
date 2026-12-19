@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from phensim._numba import HAVE_NUMBA, _jit
-from phensim.genotypes import _positive_int
+from phensim.genotypes import _genotype_stream, _positive_int
 
 __all__ = ["simulate_hapnest", "iter_hapnest"]
 
@@ -133,7 +133,7 @@ def _prepare(reference, n, genetic_map, mutation_age, reference_populations,
 
 def iter_hapnest(reference, n, genetic_map, mutation_age, *, reference_populations=None,
                  sample_populations=None, chromosome=None, ne=10000, rho=0.7,
-                 seed=0, batch_size=256, backend="auto"):
+                 seed=_genotype_stream(9), batch_size=256, backend="auto"):
     """Yield independent int8 dosage batches under the HAPNEST model.
 
     ``reference`` is a binary array (reference diploids, 2, variants),
@@ -168,6 +168,7 @@ def iter_hapnest(reference, n, genetic_map, mutation_age, *, reference_populatio
         out = np.empty((min(batch_size, n - start), H.shape[2]), dtype=np.int8)
         fill(out, H, cm, ages, boundaries, donors, offsets, groups[start:start + batch_size], ne, rho, rng)
         yield out
+        del out
 
 
 def simulate_hapnest(reference, n, genetic_map, mutation_age, *, out=None, **kwargs):
@@ -188,10 +189,14 @@ def simulate_hapnest(reference, n, genetic_map, mutation_age, *, out=None, **kwa
     batches = iter_hapnest(H, n, genetic_map, mutation_age, **kwargs)
     first = next(batches)  # validate inputs before allocating/modifying output
     if out is None:
+        if len(first) == n:
+            return first
         out = np.empty((n, first.shape[1]), dtype=np.int8)
-    out[:len(first)] = first
     start = len(first)
+    out[:start] = first
+    del first
     for batch in batches:
         out[start:start + len(batch)] = batch
         start += len(batch)
+        del batch
     return out

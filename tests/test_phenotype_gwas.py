@@ -39,12 +39,12 @@ def test_total_genetic_correlation_interior():
         tr = phensim.simulate_correlated_traits(G, h2_a=1, h2_b=1, rg=0.6, seed=seed)
         a, b = tr["g_a"] - tr["g_a"].mean(), tr["g_b"] - tr["g_b"].mean()
         sums += [a @ a, b @ b, a @ b]
-    assert abs(sums[2] / np.sqrt(sums[0] * sums[1]) - 0.6) < 0.06
+    assert abs(sums[2] / np.sqrt(sums[0] * sums[1]) - 0.6) < 0.05
 
 
 @pytest.mark.parametrize("h2,interaction", [(1, 0.2), (0.5, 0.2), (0.5, 0)])
 def test_gxe_truth_and_residual_variance(h2, interaction):
-    G = phensim.simulate_independent(200, 100, seed=36)
+    G = phensim.simulate_independent(1000, 100, seed=36)
     tr = phensim.simulate_gxe_trait(G, h2=h2, interaction_h2=interaction, seed=37)
     Z = _standardize(G[:, tr["causal"]])
     q = Z @ tr["effects"]

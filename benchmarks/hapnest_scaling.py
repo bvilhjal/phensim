@@ -16,9 +16,26 @@ import time
 
 import numpy as np
 import phensim
+# Direct script entry also works under python -P.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from coalescent_backend import self_current_rss_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+THREADS = {f"{key}_NUM_THREADS": "1" for key in ("OPENBLAS", "OMP", "MKL", "NUMBA")}
+THREADS["VECLIB_MAXIMUM_THREADS"] = "1"
+REFERENCE_SEED = 20261005
+
+
+def environment():
+    """Record the worker settings separately from the launch environment."""
+    import numba
+    return dict(python=sys.version, numpy=np.__version__, numba=numba.__version__,
+                phensim=phensim.__version__, platform=platform.platform(),
+                cpu=platform.processor() or platform.machine(), load=os.getloadavg(),
+                worker_threads=THREADS, launch_threads={k: os.getenv(k) for k in THREADS},
+                git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
 
 
 def power_guard():
@@ -32,7 +49,7 @@ def worker(args):
     data = np.load(args.out / "reference.npz")
     H, pops, cm, chrom = (data[k] for k in ["H", "pops", "cm", "chrom"])
     kw = dict(reference_populations=pops, sample_populations=np.arange(args.n) % 3,
-              chromosome=chrom, seed=20261005 + args.rep, ne=10000, rho=.7,
+              chromosome=chrom, seed=REFERENCE_SEED + args.rep, ne=10000, rho=.7,
               batch_size=256, backend=args.backend)
     ages = np.full(cm.size, 1000.)
     before = time.perf_counter()
@@ -61,7 +78,7 @@ def worker(args):
     elapsed = time.perf_counter() - before
     peak[0] = max(peak[0], self_current_rss_bytes())
     stop.set(); monitor.join()
-    result = dict(n=args.n, m=cm.size, backend=args.backend, mode=args.mode, rep=args.rep,
+    result = dict(seed=kw["seed"], n=args.n, m=cm.size, backend=args.backend, mode=args.mode, rep=args.rep,
                   wall_seconds=elapsed, first_call_seconds=warm, baseline_rss_bytes=base,
                   sampled_peak_rss_bytes=peak[0],
                   process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform == "darwin" else 1024),
@@ -92,14 +109,12 @@ def main():
     shutil.copy(__file__, src)
     shutil.copy(Path(__file__).with_name("coalescent_backend.py"), src)
     shutil.copy(Path(__file__).with_name("hapnest_plan.md"), args.out / "plan.md")
-    import numba
-    meta = dict(python=sys.version, numpy=np.__version__, numba=numba.__version__,
-                phensim=phensim.__version__, platform=platform.platform(),
-                git_head=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-                source_sha256={str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest() for p in src.rglob("*.py")})
+    meta = dict(environment(), reference_seed=REFERENCE_SEED,
+                source_sha256={str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest()
+                               for p in sorted(src.rglob("*.py"))})
     (args.out / "environment.json").write_text(json.dumps(meta, indent=2)+"\n")
     H, pops = phensim.simulate_population_structure(600, 12000, fst=.05, model="balding-nichols",
-                   block_sizes=[50]*240, rho=.8, phased=True, seed=20261005)
+                   block_sizes=[50]*240, rho=.8, phased=True, seed=REFERENCE_SEED)
     np.savez_compressed(args.out / "reference.npz", H=H, pops=pops,
                          cm=np.tile(np.arange(2000)*.001, 6), chrom=np.repeat(np.arange(6), 2000))
     jobs = [(2000,"numpy","batches"), (2000,"numba","batches"),
@@ -110,7 +125,7 @@ def main():
         for n, backend, mode in jobs[rep-1:]+jobs[:rep-1]:
             power_guard()
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", "--out", str(args.out),
-                            "--n", str(n), "--backend", backend, "--mode", mode, "--rep", str(rep)], check=True)
+                            "--n", str(n), "--backend", backend, "--mode", mode, "--rep", str(rep)], env={**os.environ, **THREADS}, check=True)
     rows = [json.loads(p.read_text()) for p in sorted(args.out.glob("[0-9]*.json"))]
     for n in [2000,50000]:
         for rep in range(1,4):

@@ -55,6 +55,7 @@ from __future__ import annotations
 import numpy as np
 
 from phensim._numba import HAVE_NUMBA, _jit
+from phensim.genotypes import _selected_sites
 
 
 # --------------------------------------------------------------------------- #
@@ -110,7 +111,7 @@ def _slot_set(fw, slot_link, slot, newval):
 def _hudson(n_samples, L, rec_rate, Ne, seed,
             seg_left, seg_right, seg_node, seg_nsamp, seg_prev, seg_next,
             slot_head, slot_tail, slot_link, fw,
-            edge_left, edge_right, edge_parent, edge_child, node_time):
+            edge_left, edge_right, edge_parent, edge_child, node_time, edge_nsamp=None):
     """Simulate the ARG. Returns ``(status, num_nodes, num_edges)``.
 
     ``status`` is 0 on success, or 1/2/3 if the segment / edge / node buffer
@@ -243,6 +244,11 @@ def _hudson(n_samples, L, rec_rate, Ne, seed,
                             num_nodes += 1
                         if num_edges + 2 > max_edge:
                             return 2, num_nodes, num_edges
+                        # The descendant count belongs to this interval of
+                        # the child, not necessarily every edge of its node.
+                        if edge_nsamp is not None:
+                            edge_nsamp[num_edges] = seg_nsamp[x]
+                            edge_nsamp[num_edges + 1] = seg_nsamp[y]
                         edge_parent[num_edges] = new_node
                         edge_child[num_edges] = seg_node[x]
                         edge_left[num_edges] = ov_left
@@ -382,9 +388,10 @@ def _hudson(n_samples, L, rec_rate, Ne, seed,
 # --------------------------------------------------------------------------- #
 @_jit
 def _draw_mutations(edge_child, edge_parent, edge_left, edge_right, node_time,
-                    num_edges, mut_rate, seed, mut_pos, mut_node):
-    """Fill ``mut_pos`` / ``mut_node`` with mutations. Returns ``(status, nmut)``
-    (``status == 1`` if the mutation buffer overflowed)."""
+                    num_edges, mut_rate, seed, mut_pos, mut_node, return_edges=False):
+    """Fill positions and child nodes (or edge IDs for frequency selection).
+    Return (status, nmut), with status 1 on mutation buffer overflow.
+    """
     np.random.seed(seed)
     cap = mut_pos.shape[0]
     nmut = 0
@@ -405,7 +412,7 @@ def _draw_mutations(edge_child, edge_parent, edge_left, edge_right, node_time,
             if pos >= edge_right[e]:
                 pos = np.nextafter(edge_right[e], edge_left[e])
             mut_pos[nmut] = pos
-            mut_node[nmut] = c
+            mut_node[nmut] = e if return_edges else c
             nmut += 1
     return 0, nmut
 
@@ -431,7 +438,7 @@ def _build_dosages(edge_child, edge_parent, edge_left, edge_right, num_edges,
     kk = 0  # next edge to remove (rem_order)
     mptr = 0
     x = 0.0
-    while x < L:
+    while x < L and mptr < nmut:
         # Remove edges whose right endpoint is the current coordinate.
         while kk < num_edges and edge_right[rem_order[kk]] == x:
             e = rem_order[kk]
@@ -520,12 +527,14 @@ def _call_random_kernel(kernel, *args):
 
 
 def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
-                     seed=None):
+                     seed=None, min_maf=None, target=None):
     """Coalescent-with-recombination diploid dosages via the Numba backend.
 
     Returns ``(G, pos, af)`` where ``G`` is int8 ``(n, n_sites)`` diploid dosages
     (0/1/2), ``pos`` the physical site positions in bp (ascending), and ``af``
-    the derived-allele frequency per site. No MAF filtering is applied here.
+    the derived-allele frequency per site. The default keeps all sites.
+    With a MAF threshold, a target (required, kept) requires at least that
+    many passing sites before retaining the requested prefix.
 
     ``seed`` is masked to 31 bits for the Numba backend, so it must be a
     non-negative integer below ``2**31`` for reproducibility (values differing
@@ -575,6 +584,7 @@ def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
         edge_right = np.empty(edge_cap, dtype=np.float64)
         edge_parent = np.empty(edge_cap, dtype=np.int64)
         edge_child = np.empty(edge_cap, dtype=np.int64)
+        edge_nsamp = np.empty(edge_cap, dtype=np.int64)
         node_time = np.empty(node_cap, dtype=np.float64)
 
         status, num_nodes, num_edges = _call_random_kernel(
@@ -582,7 +592,9 @@ def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
             n_samples, L, float(recomb_rate), float(Ne), seed,
             seg_left, seg_right, seg_node, seg_nsamp, seg_prev, seg_next,
             slot_head, slot_tail, slot_link, fw,
-            edge_left, edge_right, edge_parent, edge_child, node_time)
+            edge_left, edge_right, edge_parent, edge_child, node_time, edge_nsamp)
+        del seg_left, seg_right, seg_node, seg_nsamp, seg_prev, seg_next
+        del slot_head, slot_tail, slot_link, fw
         if status == 0:
             break
         if status == 1:
@@ -608,23 +620,29 @@ def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
     mut_cap = int(exp_mut * 1.5 + 4096)
     for _attempt in range(8):
         mut_pos = np.empty(mut_cap, dtype=np.float64)
-        mut_node = np.empty(mut_cap, dtype=np.int64)
+        mut_edge = np.empty(mut_cap, dtype=np.int64)
         mstatus, nmut = _call_random_kernel(
             _draw_mutations,
             edge_child, edge_parent, edge_left, edge_right, node_time,
             num_edges, float(mut_rate), (seed * 2654435761) & 0x7FFFFFFF,
-            mut_pos, mut_node)
+            mut_pos, mut_edge, True)
         if mstatus == 0:
             break
         mut_cap *= 2
     else:
         raise RuntimeError("mutation buffer overflowed after repeated growth")
 
-    mut_pos = mut_pos[:nmut]
-    mut_node = mut_node[:nmut]
-    order = np.argsort(mut_pos, kind="mergesort")
-    mut_pos = np.ascontiguousarray(mut_pos[order])
-    mut_node = np.ascontiguousarray(mut_node[order])
+    # Draw every mutation before selection. Divide counts before applying
+    # strict cutoffs, exactly as for frequencies calculated from dosages.
+    af = edge_nsamp[mut_edge[:nmut]] / (2.0 * n)
+    order = _selected_sites(af, min_maf, target, mut_pos[:nmut])
+    nmut = order.size
+    mut_pos = mut_pos[order]
+    af = af[order]
+    if not nmut:
+        return np.empty((n, 0), dtype=np.int8), mut_pos, af
+    mut_node = edge_child[mut_edge[order]]
+    del edge_nsamp, mut_edge, order
 
     # Edge orderings for the incremental marginal-tree sweep: insert by (left,
     # parent-time asc), remove by (right, parent-time desc).
@@ -645,5 +663,4 @@ def simulate_dosages(n, seq_len, *, recomb_rate=1e-8, mut_rate=1e-8, Ne=10000,
                    n_samples, parent, left_child, right_child, left_sib,
                    right_sib, stack, dosage)
 
-    af = dosage.sum(axis=0) / (2.0 * n)
     return dosage, mut_pos, af

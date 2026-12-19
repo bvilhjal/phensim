@@ -161,12 +161,12 @@ def test_write_plink_rejects_bad_metadata(tmp_path, meta):
         assert (tmp_path / f"bad{suffix}").read_bytes() == b"sentinel"
 
 
-def test_write_plink_preserves_large_integer_positions(tmp_path):
+def test_write_plink_preserves_positions_at_plink_19_boundary(tmp_path):
     G = np.tile(np.array([0, 1, 2]), (4, 1))
-    positions = np.array([2**53 + 1, 2**62 + 7, 9], dtype=np.int64)
+    positions = np.array([0, 2**31 - 2, 9], dtype=np.int64)
     phensim.write_plink(G, str(tmp_path / "big"), position=positions)
     rows = [line.split() for line in (tmp_path / "big.bim").read_text().splitlines()]
-    assert [int(row[3]) for row in rows] == [2**53 + 1, 2**62 + 7, 9]
+    assert [int(row[3]) for row in rows] == positions.tolist()
 
 
 @pytest.mark.parametrize("position", [

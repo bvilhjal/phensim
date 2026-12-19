@@ -1,5 +1,9 @@
 """Genotype simulators: independent, structured, haplotype-block and
-coalescent backends."""
+coalescent backends.
+
+Outside the coalescent, omitting a seed uses a reproducible stream
+specific to the function. An explicit None requests fresh entropy.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,15 @@ __all__ = [
     "simulate_by_mutation_rate",
     "resolve_backend",
 ]
+
+
+_Seed = Union[int, np.random.Generator, np.random.SeedSequence, None]
+
+
+def _genotype_stream(key: int) -> np.random.SeedSequence:
+    # Private root distinct from sumstats and from ordinary integer seeds.
+    # Drawing from it requires only NumPy, even when Numba is installed.
+    return np.random.SeedSequence(0x752EB010EBD0ACF10781B701D40D2FD9, spawn_key=(key,))
 
 
 def _positive_int(name: str, value) -> int:
@@ -103,12 +116,17 @@ def _draw_freqs(
     return f
 
 
+# Keep the wide binomial draws to about two MiB per phase, or one
+# complete row when wider. Whole rows preserve the seeded draw order.
+_DRAW_CELLS = 1 << 18
+
+
 def simulate_independent(
     n: int,
     m: int,
     maf: float = 0.3,
     freq_dist: str = "fixed",
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: _Seed = _genotype_stream(1),
 ) -> np.ndarray:
     """(n, m) int8 dosages with independent SNPs.
 
@@ -126,7 +144,12 @@ def simulate_independent(
         f = _draw_freqs(m, freq_dist, rng)
     flip = rng.random(m) < 0.5
     p = np.where(flip, 1 - f, f)
-    return rng.binomial(2, p[None, :], size=(n, m)).astype(np.int8)
+    G = np.empty((n, m), dtype=np.int8)
+    rows = max(1, _DRAW_CELLS // m)
+    for i in range(0, n, rows):
+        tile = G[i:i + rows]
+        tile[:] = rng.binomial(2, p[None, :], size=tile.shape)
+    return G
 
 
 def _drift_freqs(base, fst, model, rng):
@@ -155,7 +178,7 @@ def simulate_population_structure(
     fst: float = 0.1,
     maf: float = 0.3,
     model: str = "normal",
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: _Seed = _genotype_stream(2),
     *,
     block_sizes=None,
     rho: float = 0.9,
@@ -181,7 +204,7 @@ def simulate_population_structure(
     pooled genotypes also share ancestry correlations across blocks.
     This controlled LD model is not a demographic coalescent model.
 
-    The default (no blocks, positive fst) preserves earlier seeded draws.
+    With no blocks and positive fst, explicit seeds preserve earlier draws.
     """
     if model not in ("normal", "balding-nichols"):
         raise ValueError("model must be 'normal' or 'balding-nichols'")
@@ -206,8 +229,8 @@ def simulate_population_structure(
     freqs = np.clip(
         _drift_freqs(base, np.full(n_pops, fst), model, rng), 0.01, 0.99)
     labels = rng.integers(0, n_pops, n)
+    G = np.empty((n, 2, m) if phased else (n, m), dtype=np.int8)
     if block_sizes is not None:
-        G = np.empty((n, 2, m) if phased else (n, m), dtype=np.int8)
         for pop in range(n_pops):
             members = np.flatnonzero(labels == pop)
             if members.size:
@@ -215,10 +238,16 @@ def simulate_population_structure(
                     members.size, sizes, maf=freqs[:, pop], rho=rho,
                     method="scan", seed=rng, phased=phased)
         return G, labels
-    p = freqs[:, labels].T
-    if phased:
-        return rng.binomial(1, p[:, None, :], size=(n, 2, m)).astype(np.int8), labels
-    return rng.binomial(2, p).astype(np.int8), labels
+    rows = max(1, _DRAW_CELLS // m)
+    for i in range(0, n, rows):
+        tile = G[i:i + rows]
+        p = freqs[:, labels[i:i + rows]].T
+        if phased:
+            tile[:] = rng.binomial(1, p[:, None, :], size=tile.shape)
+        else:
+            tile[:] = rng.binomial(2, p)
+        del p
+    return G, labels
 
 
 def simulate_ar1_blocks(
@@ -226,7 +255,7 @@ def simulate_ar1_blocks(
     block_sizes,
     maf: Union[float, np.ndarray] = 0.3,
     rho: float = 0.9,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: _Seed = _genotype_stream(3),
     *,
     method: str = "cholesky",
     phased: bool = False,
@@ -288,36 +317,39 @@ def simulate_ar1_blocks(
     G = np.empty((n, 2, m) if phased else (n, m), dtype=np.int8)
     blocks = []
     col = 0
+    chol = None
     for k in block_sizes:
         k = int(k)
-        if method == "cholesky":
+        if method == "cholesky" and (chol is None or len(chol) != k):
+            # Only the width varies within a call. Keep one factor.
+            chol = None
             idx = np.arange(k)
             corr = rho ** np.abs(idx[:, None] - idx[None, :])
-            chol = np.linalg.cholesky(corr + 1e-8 * np.eye(k))
+            corr.flat[::k + 1] += 1e-8
+            chol = np.linalg.cholesky(corr)
+            del corr
         thr = norm_isf(maf[col:col + k], clip=False)
-        hap_sum = np.zeros((n, k))
-        for phase in range(2):  # two haplotypes -> dosage 0/1/2
-            eps = rng.standard_normal((n, k))
+        for phase in range(2):
+            z = rng.standard_normal((n, k))
             if method == "cholesky":
-                z = eps @ chol.T
+                z = z @ chol.T
             else:
-                z = np.empty((n, k))
-                z[:, 0] = eps[:, 0]
                 for j in range(1, k):
-                    z[:, j] = rho * z[:, j - 1] + innovation_sd * eps[:, j]
+                    z[:, j] = rho * z[:, j - 1] + innovation_sd * z[:, j]
             if phased:
                 G[:, phase, col:col + k] = z > thr
+            elif phase == 0:
+                G[:, col:col + k] = z > thr
             else:
-                hap_sum += (z > thr)
-        if not phased:
-            G[:, col:col + k] = hap_sum.astype(np.int8)
+                G[:, col:col + k] += z > thr
+            del z
         blocks.append(np.arange(col, col + k))
         col += k
     return G, blocks
 
 
 def realistic_block_sizes(m: int, n_blocks: int, *, cv: float = 0.9,
-                          seed: Union[int, np.random.Generator, None] = 0):
+                          seed: _Seed = _genotype_stream(4)):
     """Partition ``m`` SNPs into ``n_blocks`` right-skewed LD blocks.
 
     Block *lengths* are log-normal with coefficient of variation ``cv`` --
@@ -344,18 +376,25 @@ def realistic_block_sizes(m: int, n_blocks: int, *, cv: float = 0.9,
         w = np.exp(logw - logw.max())
     sizes = np.maximum(1, np.round(w / w.sum() * m)).astype(np.int64)
     # fix rounding drift so the sizes sum to exactly m
-    drift = int(sizes.sum() - m)
-    order = np.argsort(sizes)  # adjust largest/smallest
-    i = 0
-    while drift != 0:
-        j = order[-1 - (i % n_blocks)] if drift > 0 else order[i % n_blocks]
-        if drift > 0 and sizes[j] > 1:
-            sizes[j] -= 1
-            drift -= 1
-        elif drift < 0:
-            sizes[j] += 1
-            drift += 1
-        i += 1
+    drift = int(sizes.sum()) - int(m)
+    if drift == 0:
+        return sizes
+    order = np.argsort(sizes)
+    if drift < 0:
+        rounds, tail = divmod(-drift, n_blocks)
+        if rounds:
+            sizes += rounds
+        sizes[order[:tail]] += 1
+    else:
+        # Preserve the descending cycle, including ties. Take full rounds
+        # up to the next singleton, then drop the exhausted suffix.
+        active = order[::-1][:np.count_nonzero(sizes > 1)]
+        while drift and drift >= active.size:
+            rounds = min(drift // active.size, int(sizes[active[-1]]) - 1)
+            sizes[active] -= rounds
+            drift -= rounds * active.size
+            active = active[:np.count_nonzero(sizes[active] > 1)]
+        sizes[active[:drift]] -= 1
     return sizes
 
 
@@ -365,7 +404,7 @@ def simulate_haplotype_blocks(
     block_size: int = 100,
     n_founders: int = 20,
     mutation_rate: float = 0.001,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: _Seed = _genotype_stream(5),
 ) -> np.ndarray:
     """LD-structured genotypes from founder haplotype copying.
 
@@ -383,14 +422,15 @@ def simulate_haplotype_blocks(
     G = np.empty((n, m), dtype=np.int8)
     for start in range(0, m, block_size):
         stop = min(start + block_size, m)
-        founders = rng.binomial(1, 0.3, size=(n_founders, stop - start))
+        width = stop - start
+        founders = rng.binomial(1, 0.3, size=(n_founders, width)).astype(np.int8)
         parents = rng.integers(0, n_founders, size=(n, 2))
-        hap = founders[parents]  # (n, 2, block_size)
-        flip = rng.random(hap.shape) < mutation_rate
-        hap = np.where(flip, 1 - hap, hap)
-        G[:, start:stop] = (
-            hap[:, 0, :] + hap[:, 1, :]
-        ).astype(np.int8)
+        rows = max(1, _DRAW_CELLS // (2 * width))
+        for i in range(0, n, rows):
+            hap = founders[parents[i:i + rows]]
+            # The uniforms are part of the stream even at rates 0 and 1.
+            hap ^= rng.random(hap.shape) < mutation_rate
+            np.add(hap[:, 0], hap[:, 1], out=G[i:i + rows, start:stop])
     return G
 
 
@@ -407,7 +447,22 @@ def _mutation_seed(seed: int) -> int:
     return int(state) % (2**31 - 1) + 1
 
 
-def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend):
+def _selected_sites(af, min_maf, target, positions=None):
+    """Select in physical order. A target (required, kept) tests the
+    unrounded count first, so a failed draw never fills a partial panel.
+    """
+    if min_maf is None:
+        return np.argsort(positions, kind="mergesort")
+    ix = np.flatnonzero((af > min_maf) & (af < 1 - min_maf))
+    if target is not None and ix.size < target[0]:
+        return ix[:0]
+    if positions is not None:
+        ix = ix[np.argsort(positions[ix], kind="mergesort")]
+    return ix if target is None else ix[:target[1]]
+
+
+def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend,
+                         min_maf=None, target=None):
     """One coalescent replicate -> ``(dos, af)`` via the chosen backend.
 
     ``seed`` is ``None`` or an integer in ``[1, 2**31)``, the range both
@@ -425,7 +480,8 @@ def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend)
         if seed is None:
             seed = int(np.random.default_rng().integers(1, 2**31 - 1))
         dos, _pos, af = simulate_dosages(
-            n, seq_len, recomb_rate=recomb_rate, mut_rate=mut_rate, Ne=Ne, seed=seed
+            n, seq_len, recomb_rate=recomb_rate, mut_rate=mut_rate, Ne=Ne, seed=seed,
+            min_maf=min_maf, target=target
         )
         return dos, af
     try:
@@ -458,6 +514,9 @@ def _coalescent_dosages(n, seq_len, *, recomb_rate, mut_rate, Ne, seed, backend)
         np.add(g[0::2], g[1::2], out=dos[v.site.id], casting="unsafe")
     dos = dos.T  # (n, sites), 0/1/2
     af = dos.mean(axis=0) / 2.0
+    if min_maf is not None:
+        ix = _selected_sites(af, min_maf, target)
+        return dos[:, ix], af[ix]
     return dos, af
 
 
@@ -503,10 +562,11 @@ def simulate_coalescent(
     backend = resolve_backend(backend)
     rng = np.random.default_rng(seed)
     seq_len = max(1e6, m / 1200 * 1e6)  # ~1200 common SNPs per Mb to start
-    G = None
+    n_blocks = m // block_size
+    m2 = n_blocks * block_size
     for _ in range(7):
         rep_seed = int(rng.integers(1, 2**31 - 1))
-        dos, af = _coalescent_dosages(
+        G, _ = _coalescent_dosages(
             n,
             seq_len,
             recomb_rate=recomb_rate,
@@ -514,20 +574,18 @@ def simulate_coalescent(
             Ne=Ne,
             seed=rep_seed,
             backend=backend,
+            min_maf=min_maf,
+            target=(m, m2),
         )
-        dos = dos[:, (af > min_maf) & (af < 1 - min_maf)]
-        if dos.shape[1] >= m:
-            G = dos
+        if G.shape[1] == m2:
             break
         seq_len *= 1.8
-    if G is None or G.shape[1] < m:
+    else:
         raise RuntimeError(
             "coalescent simulation produced too few common SNPs; "
             "increase sequence length / Ne"
         )
-    n_blocks = m // block_size
-    m2 = n_blocks * block_size
-    G = np.ascontiguousarray(G[:, :m2].astype(np.int8))
+    G = np.ascontiguousarray(G)
     blocks = [
         np.arange(i * block_size, (i + 1) * block_size) for i in range(n_blocks)
     ]
@@ -568,14 +626,10 @@ def simulate_by_mutation_rate(
     Ne, recomb_rate, mut_rate, min_maf = _coalescent_params(
         Ne, recomb_rate, mut_rate, min_maf)
     backend = resolve_backend(backend)
-    dos, af = _coalescent_dosages(
-        n,
-        seq_len,
-        recomb_rate=recomb_rate,
-        mut_rate=mut_rate,
-        Ne=Ne,
-        seed=seed,
-        backend=backend,
-    )
-    dos = dos[:, (af > min_maf) & (af < 1 - min_maf)]
-    return np.ascontiguousarray(dos.astype(np.int8))
+    params = dict(recomb_rate=recomb_rate, mut_rate=mut_rate, Ne=Ne, seed=seed, backend=backend)
+    if backend == "numba":
+        dos, _ = _coalescent_dosages(n, seq_len, min_maf=min_maf, **params)
+        return dos
+    # bipred replays earlier msprime protocols through this raw draw.
+    dos, af = _coalescent_dosages(n, seq_len, **params)
+    return np.ascontiguousarray(dos[:, (af > min_maf) & (af < 1 - min_maf)])

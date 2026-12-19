@@ -104,8 +104,11 @@ def test_sumstats_oracle_moments(blocks):
     reps = np.stack(
         [simulate_sumstats(beta, blocks, n, seed=s) for s in range(240)]
     )
-    np.testing.assert_allclose(reps.mean(0), truth, atol=0.05)
-    np.testing.assert_allclose(reps.var(0), np.diag(R) / n, atol=0.01)
+    # Four Monte Carlo standard errors per coordinate under Gaussian noise.
+    variance = np.diag(R) / n
+    assert np.all(np.abs(reps.mean(0) - truth) < 4 * np.sqrt(variance / len(reps)))
+    np.testing.assert_allclose(reps.var(0, ddof=1), variance,
+                               rtol=4 * np.sqrt(2 / (len(reps) - 1)))
 
 
 def test_sumstats_per_variant_n(blocks):
@@ -132,10 +135,10 @@ def test_sumstats_pair_overlap(blocks):
         [simulate_sumstats_pair(beta, beta * 0, blocks, n, noise_correlation=0.6, seed=s)
          for s in range(400)]
     )
-    noise_a = reps[:, 0] - np.tile(0, (400, 150))
+    noise_a = reps[:, 0]  # constant shift is irrelevant for correlation
     noise_b = reps[:, 1]
     ca = np.corrcoef(noise_a[:, 5], noise_b[:, 5])[0, 1]
-    assert 0.4 < ca < 0.8
+    assert abs(np.arctanh(ca) - np.arctanh(.6)) < 4 / np.sqrt(len(reps) - 3)
     with pytest.raises(ValueError):
         simulate_sumstats_pair(beta, beta, blocks, n, noise_correlation=1.5)
 

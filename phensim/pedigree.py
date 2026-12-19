@@ -247,17 +247,24 @@ def _warn_unresolved(unresolved: int) -> None:
             "founders", UserWarning, stacklevel=3)
 
 
-def _kinship_A(sire, dam, children=None) -> np.ndarray:
-    """Dense ``A`` from integer parent indices (``-1`` for unknown founders).
-
-    Order members by Kahn's algorithm (parents first, O(n + edges)), then
-    for each member ``k`` in that order fill row ``k`` against all earlier
-    members at once, ``A[k, :k] = (A[s_k, :k] + A[d_k, :k]) / 2``, mirror
-    it, and set ``A[k, k] = 1 + A[s_k, d_k] / 2``. An all-zero sentinel
-    row stands in for an unknown parent. O(n**2) time and memory; the
-    result is exactly symmetric. Raises on a cycle.
-    """
+def _tabular_matrix(sire, dam):
+    """Fill A in parent-first order. Row -1 stands for an unknown parent."""
     n = len(sire)
+    A = np.zeros((n + 1, n), dtype=np.float64)
+    for k, (s, d) in enumerate(zip(sire, dam)):
+        row = A[k, :k]
+        np.add(A[s, :k], A[d, :k], out=row)
+        row *= 0.5
+        A[:k, k] = row
+        A[k, k] = 1.0 if d == -1 else 1.0 + 0.5 * A[s, d]
+    return A[:n]
+
+
+def _kinship_A(sire, dam, children=None) -> np.ndarray:
+    """Dense A in input order. Sort only if a parent follows a child."""
+    n = len(sire)
+    if all(s < i and d < i for i, (s, d) in enumerate(zip(sire, dam))):
+        return _tabular_matrix(sire, dam)
     if children is None:
         children = [[] for _ in range(n)]
         for i in range(n):
@@ -281,17 +288,11 @@ def _kinship_A(sire, dam, children=None) -> np.ndarray:
     if len(order) < n:
         raise ValueError("pedigree has a cycle (an individual is its own ancestor)")
 
-    # Row/column ``n`` is an all-zero stand-in for an unknown parent.
     pos = np.empty(n, dtype=np.intp)
     pos[order] = np.arange(n)
-    s = [pos[sire[i]] if sire[i] != -1 else n for i in order]
-    d = [pos[dam[i]] if dam[i] != -1 else n for i in order]
-    A = np.zeros((n + 1, n + 1), dtype=np.float64)
-    for k in range(n):
-        row = 0.5 * (A[s[k], :k] + A[d[k], :k])
-        A[k, :k] = row
-        A[:k, k] = row
-        A[k, k] = 1.0 + 0.5 * A[s[k], d[k]]
+    s = [pos[sire[i]] if sire[i] != -1 else -1 for i in order]
+    d = [pos[dam[i]] if dam[i] != -1 else -1 for i in order]
+    A = _tabular_matrix(s, d)
     return A[np.ix_(pos, pos)]
 
 

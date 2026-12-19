@@ -6,14 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Seeded outputs change in three places, listed first below:
-summary-statistic calls that omit `seed`, the msprime coalescent backend,
-and the `meta` and `weights` of `simulate_meta_sumstats` when noise
-`factors` are supplied. Explicit integer and Generator seeds elsewhere,
-including every family parity draw, are unchanged.
+## [1.1.0] - 2026-12-20
+
+Results can change when seeds are omitted, when msprime draws mutations
+or when meta-analysis uses supplied noise factors. Tiled trait simulations
+can also differ by floating-point roundoff.
 
 ### Fixed
 
+- Liability-scale conversion preserves ordinary estimates and avoids
+  division by zero when squaring a tiny prevalence or density underflows.
+- Nine genotype and ancestry entry points now have separate reproducible
+  default streams. Pass `seed=0` to replay their old defaults. To draw
+  independent replicates, pass one advancing Generator across calls.
+- `write_plink` stages all three files, publishes the BED last and attempts
+  to restore the previous set on failure. Wait until the writer finishes
+  before reading. IID `0` and positions outside 0–2,147,483,646 are rejected.
+- GWAS recomputes unstable moments in the called samples. Genetic
+  correlation uses LD factors near null directions. Meta-analysis accepts
+  one-shot iterators of noise factors and reuses them for the weights.
 - Summary-statistic functions that omit `seed` no longer share one stream.
   Every omitted seed was 0, so `simulate_effects` and `simulate_sumstats`
   called with defaults drew the same normal vector: with dense effects
@@ -35,9 +46,8 @@ including every family parity draw, are unchanged.
   segments (+0.18 sites on a 1.0 expectation for one diploid). The mutation
   seed is now derived from the ancestry seed, so a seed still fixes the
   genealogy across mutation rates. Integer-seeded msprime draws change;
-  bipred's hand-maintained `msprime-v2` cache tag needs a bump, and
-  multipgs' msprime-based end-to-end results will move, when their phensim
-  pins move. The built-in engine's draws are unchanged.
+  bipred distinguishes the new `msprime-v3` draws from `msprime-v2`.
+  Multipgs’ msprime results will change when its phensim pin moves. The built-in engine's draws are unchanged.
 - `genetic_correlation` checks that raw LD blocks are positive
   semidefinite, as `simulate_effects` does. Thresholded LD returned
   "correlations" above one (1.167 in the review).
@@ -66,6 +76,11 @@ including every family parity draw, are unchanged.
 
 ### Changed
 
+- Genotype simulation, trait draws and kinship calculations use bounded
+  tiles. The built-in coalescent constructs dosages only for retained sites.
+  Prepared LD preserves float32 input storage and uses float64 arithmetic.
+  `prepare_blocks(blocks, jitter=value)` can cache an extra factor for
+  repeated draws at that jitter.
 - `gwas_scan` converts genotypes to float64 in column tiles of about 16 MB
   instead of the whole panel: peak traced memory fell from 218 to 55 MB on
   2,048 x 4,096 int8 calls, 520 to 54 MB at 20,000 x 1,000 and 860 to

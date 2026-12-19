@@ -105,13 +105,15 @@ def _as_blocks(blocks: Sequence[Block]) -> list:
         exact_symmetry = True
         for start in range(0, ix.size, 256):
             band, transpose = R[start:start + 256], R[:, start:start + 256].T
-            if not np.isfinite(band).all():
+            low, high = band.min(), band.max()
+            if not (np.isfinite(low) and np.isfinite(high)):
                 raise ValueError("LD correlations must be finite")
-            if not np.allclose(band, transpose, rtol=rtol, atol=1e-10):
-                raise ValueError("LD correlations must be symmetric")
-            if np.any(band < -1 - rtol) or np.any(band > 1 + rtol):
+            if not np.array_equal(band, transpose):
+                if not np.allclose(band, transpose, rtol=rtol, atol=1e-10):
+                    raise ValueError("LD correlations must be symmetric")
+                exact_symmetry = False
+            if low < -1 - rtol or high > 1 + rtol:
                 raise ValueError("LD correlations must lie in [-1, 1]; decode encoded LD first")
-            exact_symmetry &= np.array_equal(band, transpose)
         if not np.allclose(np.diag(R), 1.0, rtol=rtol, atol=1e-10):
             raise ValueError("LD correlations must have a unit diagonal")
         if not exact_symmetry:
@@ -138,6 +140,33 @@ def _as_blocks(blocks: Sequence[Block]) -> list:
     return normalized
 
 
+def _psd_tolerance(k, eps_in, largest):
+    return k * max(64 * np.finfo(float).eps * max(1.0, largest), eps_in)
+
+
+def _check_psd(R):
+    """Validate LD for consumers that need a verdict without a factor."""
+    matrix = np.asarray(R, dtype=np.float64)
+    try:
+        np.linalg.cholesky(matrix)
+        return
+    except np.linalg.LinAlgError:
+        pass
+    eps_in = _input_eps(R)
+    k = len(R)
+    # Half the lower bound on the eigenvalue tolerance leaves margin for
+    # Cholesky roundoff. If this shift fails, use the actual spectrum.
+    shifted = matrix.copy()
+    shifted.flat[::k + 1] += 0.5 * _psd_tolerance(k, eps_in, 1.0)
+    try:
+        np.linalg.cholesky(shifted)
+        return
+    except np.linalg.LinAlgError:
+        values = np.linalg.eigvalsh(matrix)
+    if values[0] < -_psd_tolerance(k, eps_in, values[-1]):
+        raise ValueError("LD correlations must be positive semidefinite")
+
+
 def _covariance_factor(R: np.ndarray) -> np.ndarray:
     """A right covariance factor ``F`` with ``F F' = R``.
 
@@ -154,9 +183,7 @@ def _covariance_factor(R: np.ndarray) -> np.ndarray:
         return np.linalg.cholesky(R)
     except np.linalg.LinAlgError:
         values, vectors = np.linalg.eigh(R)
-        tolerance = R.shape[0] * max(
-            64 * np.finfo(float).eps * max(1.0, values[-1]), eps_in)
-        if values[0] < -tolerance:
+        if values[0] < -_psd_tolerance(len(R), eps_in, values[-1]):
             raise ValueError("LD correlations must be positive semidefinite") from None
         return vectors * np.sqrt(np.maximum(values, 0.0))
 
@@ -171,6 +198,8 @@ class _PreparedBlocks:
     """
     entries: tuple
     m: int
+    jitter: float = 0.0
+    jitter_factors: tuple = ()
 
     def __iter__(self):
         return iter(self.entries)
@@ -196,28 +225,41 @@ def _consumer_blocks(blocks: Sequence[Block]):
     return entries, sum(ix.size for _, ix in normalized)
 
 
-def prepare_blocks(blocks: Sequence[Block]) -> _PreparedBlocks:
+def prepare_blocks(blocks: Sequence[Block], *, jitter: float = 0.0) -> _PreparedBlocks:
     """Validate LD blocks once and snapshot them with their factors.
 
     The same ``_as_blocks`` coverage/shape checks and ``_covariance_factor`` PSD
     factorization every block consumer performs, done up front. All
     block consumers accept the result and skip their own validation and
     factorization; raw ``(R, ix)`` lists keep working on every call.
-    Passing an already-prepared object returns it unchanged.
+    LD stored in float32 or float16 keeps its input dtype. Factors and
+    arithmetic use float64. Pass a positive ``jitter`` to also store the factors for that
+    value. Draws reuse them when given the same ``jitter``. Passing a
+    prepared object reuses its exact factors.
     """
+    jitter = _validate_jitter(jitter)
     if isinstance(blocks, _PreparedBlocks):
-        return blocks
-    entries = []
-    for R, ix in _as_blocks(blocks):
-        factor = _covariance_factor(R)             # at the input precision
-        R = np.array(R, dtype=np.float64)          # snapshot, not a view
-        ix = np.array(ix)                          # same integer dtype
-        R.flags.writeable = False
-        ix.flags.writeable = False
+        if not jitter or blocks.jitter == jitter:
+            return blocks
+        prepared = blocks
+    else:
+        entries = []
+        for R, ix in _as_blocks(blocks):
+            factor = _covariance_factor(R)
+            dtype = R.dtype if R.dtype.kind == "f" and R.itemsize <= 8 else np.float64
+            R = np.array(R, dtype=dtype)
+            ix = np.array(ix)
+            R.flags.writeable = False
+            ix.flags.writeable = False
+            factor.flags.writeable = False
+            entries.append((R, ix, factor))
+        prepared = _PreparedBlocks(tuple(entries), sum(ix.size for _, ix, _ in entries))
+    if not jitter:
+        return prepared
+    factors = tuple(_jittered_factor(R, jitter) for R, _, _ in prepared)
+    for factor in factors:
         factor.flags.writeable = False
-        entries.append((R, ix, factor))
-    m = sum(ix.size for _, ix, _ in entries)
-    return _PreparedBlocks(tuple(entries), m)
+    return _PreparedBlocks(prepared.entries, prepared.m, jitter, factors)
 
 
 def simulate_gaussian_individuals(
@@ -329,11 +371,10 @@ def simulate_effects(
     if architecture == "maf" and maf is None:
         raise ValueError("architecture 'maf' needs per-variant maf")
     # This consumer does not draw LD noise, but its variance claim still
-    # requires valid PSD blocks. Use the same check as the noise samplers;
-    # prepared factors already prove them and are not retained here.
+    # requires valid PSD blocks. Prepared factors already prove this.
     for R, _ix, factor in entries:
         if factor is None:
-            _covariance_factor(R)
+            _check_psd(R)
     rng = np.random.default_rng(seed)
     beta = np.zeros(m)
     if architecture in ("sparse", "equal"):
@@ -427,7 +468,7 @@ def simulate_effects_pair(
     entries, m = _consumer_blocks(blocks)
     for R, _ix, factor in entries:
         if factor is None:
-            _covariance_factor(R)  # the h2 scaling needs valid PSD blocks
+            _check_psd(R)
     if abs(rho) < 1:
         L = np.linalg.cholesky([[1.0, rho], [rho, 1.0]])
     else:
@@ -474,33 +515,76 @@ def simulate_effects_pair(
 def genetic_correlation(beta_a, beta_b, blocks: Sequence[Block]) -> float:
     """Realized genetic correlation ``a'Rb / sqrt(a'Ra b'Rb)`` under the LD.
 
-    NaN when either genetic variance is not positive. Raw blocks must be
-    positive semidefinite, as in :func:`simulate_effects`: positive
-    variances alone do not bound the ratio, and thresholded LD can give a
-    "correlation" above one. Pass :func:`prepare_blocks` output to check
-    the LD once across repeated calls.
+    Raw blocks must be positive semidefinite to input precision. Near LD
+    null directions the PSD factors define the genetic scores, so
+    roundoff in the input matrix cannot produce a correlation above one.
+    The result is NaN if either score has zero variance.
     """
     entries, m = _consumer_blocks(blocks)
-    for R, _ix, factor in entries:
-        if factor is None:
-            _covariance_factor(R)
     beta_a = _effects_vector(beta_a, m)
     beta_b = _effects_vector(beta_b, m)
-    v_a = float(_quadratic(beta_a, beta_a, entries))
-    v_b = float(_quadratic(beta_b, beta_b, entries))
-    if not (v_a > 0 and v_b > 0):
+    v_a = v_b = cross = tol_a = tol_b = 0.0
+    for R, ix, factor in entries:
+        if factor is None:
+            _check_psd(R)
+        a, b = beta_a[ix], beta_b[ix]
+        matrix = np.asarray(R, np.float64)
+        Rb = matrix @ b
+        v_a += a @ (matrix @ a)
+        v_b += b @ Rb
+        cross += a @ Rb
+        # k bounds the spectral norm of exact correlation LD. Below
+        # this scale the raw form is sensitive to rounding of the LD.
+        tol = len(ix) * np.sqrt(_input_eps(R))
+        tol_a += tol * (a @ a)
+        tol_b += tol * (b @ b)
+    if v_a > tol_a and v_b > tol_b:
+        norm = np.sqrt(float(v_a) * float(v_b))
+        if 0.0 < norm and abs(cross) <= norm and np.isfinite(norm):
+            return float(cross / norm)
+
+    scale_a, scale_b = np.max(np.abs(beta_a)), np.max(np.abs(beta_b))
+    if scale_a == 0 or scale_b == 0:
         return float("nan")
-    return float(_quadratic(beta_a, beta_b, entries)) / np.sqrt(v_a * v_b)
+    x, y = np.empty(m), np.empty(m)
+    resolution_a = resolution_b = 0.0
+    for R, ix, factor in entries:
+        if factor is None:
+            factor = _covariance_factor(R)
+        a, b = beta_a[ix] / scale_a, beta_b[ix] / scale_b
+        x[ix], y[ix] = factor.T @ a, factor.T @ b
+        # A numerically positive eigenvalue of exactly singular LD can
+        # give a null contrast a small apparent variance.
+        tol = _psd_tolerance(len(ix), np.finfo(float).eps, len(ix))
+        resolution_a += tol * (a @ a)
+        resolution_b += tol * (b @ b)
+    nx, ny = np.linalg.norm(x), np.linalg.norm(y)
+    if nx**2 <= resolution_a or ny**2 <= resolution_b:
+        return float("nan")
+    x /= nx
+    y /= ny
+    cosine = x @ y
+    if abs(cosine) <= 0.5:
+        return float(cosine)
+    # The distance formula also bounds the result at the two endpoints.
+    sign = np.copysign(1.0, cosine)
+    delta = x - sign * y
+    return float(sign * (1.0 - 0.5 * (delta @ delta)))
 
 
-def _factor_options(entries, jitter, factors) -> tuple:
-    """``(factors, jitter)`` validated; a ``None`` factor derives from the LD."""
+def _validate_jitter(jitter) -> float:
     try:
         jitter = float(jitter)
     except (TypeError, ValueError):
         raise ValueError("jitter must be a finite nonnegative scalar") from None
     if not np.isfinite(jitter) or jitter < 0:
         raise ValueError("jitter must be a finite nonnegative scalar")
+    return jitter
+
+
+def _factor_options(entries, jitter, factors) -> tuple:
+    """``(factors, jitter)`` validated; a ``None`` factor derives from the LD."""
+    jitter = _validate_jitter(jitter)
     if factors is None:
         return [None] * len(entries), jitter
     if jitter:
@@ -514,17 +598,25 @@ def _factor_options(entries, jitter, factors) -> tuple:
     return factors, jitter
 
 
-def _noise_factor(R, factor, jitter, supplied):
-    """The block's noise factor: supplied, ``chol(R + jitter I)``, or the
-    validated PSD factor of ``R`` (prepared or computed here)."""
-    if supplied is not None:
-        return supplied
-    if jitter:
-        try:
-            return np.linalg.cholesky(np.asarray(R, np.float64) + jitter * np.eye(R.shape[0]))
-        except np.linalg.LinAlgError:
-            raise ValueError("LD + jitter * I must be positive definite") from None
-    return _covariance_factor(R) if factor is None else factor
+def _jittered_factor(R, jitter):
+    try:
+        return np.linalg.cholesky(np.asarray(R, np.float64) + jitter * np.eye(len(R)))
+    except np.linalg.LinAlgError:
+        raise ValueError("LD + jitter * I must be positive definite") from None
+
+
+def _noise_factors(blocks, entries, jitter, supplied):
+    """Yield noise factors in block order, retaining at most one raw factor."""
+    if jitter and isinstance(blocks, _PreparedBlocks) and blocks.jitter == jitter:
+        yield from blocks.jitter_factors
+        return
+    for (R, _, exact), factor in zip(entries, supplied):
+        if factor is not None:
+            yield factor
+        elif jitter:
+            yield _jittered_factor(R, jitter)
+        else:
+            yield _covariance_factor(R) if exact is None else exact
 
 
 def simulate_sumstats(
@@ -559,8 +651,7 @@ def simulate_sumstats(
     rng = np.random.default_rng(seed)
     bhat = np.empty(m)
     per_variant = np.ndim(n) > 0
-    for (R, ix, factor), F in zip(entries, supplied):
-        factor = _noise_factor(R, factor, jitter, F)
+    for (R, ix, _), factor in zip(entries, _noise_factors(blocks, entries, jitter, supplied)):
         R = np.asarray(R, np.float64)
         noise = factor @ rng.standard_normal(factor.shape[1])
         bhat[ix] = (
@@ -594,8 +685,9 @@ def simulate_sumstats_pair(
     noise correlation; it warns rather than silently reinterpreting old
     calls. ``n`` is trait A's sample size and ``n_b`` trait B's (default
     ``n``); with unequal sizes the noise covariance is
-    ``rho R / sqrt(n_a n_b)``. ``jitter`` and ``factors`` choose the noise
-    factor as in :func:`simulate_sumstats`. Per block, ``z_a`` then
+    ``rho R / sqrt(n_a n_b)`` with the exact factor. With ``jitter`` or
+    ``factors``, replace ``R`` by the chosen factor's ``F F'``, as in
+    :func:`simulate_sumstats`. Per block, ``z_a`` then
     ``z_b`` are drawn. Returns ``(bhat_a, bhat_b)``.
     """
     if overlap is not None:
@@ -617,8 +709,7 @@ def simulate_sumstats_pair(
     bhat_a = np.empty(m)
     bhat_b = np.empty(m)
     scale = np.sqrt(1.0 - rho**2)
-    for (R, ix, factor), F in zip(entries, supplied):
-        chol = _noise_factor(R, factor, jitter, F)
+    for (R, ix, _), chol in zip(entries, _noise_factors(blocks, entries, jitter, supplied)):
         R = np.asarray(R, np.float64)
         z1 = rng.standard_normal(chol.shape[1])
         z2 = rng.standard_normal(chol.shape[1])
@@ -657,12 +748,12 @@ def gwas_scan(
     Both genotype and phenotype are standardized within that subset, so
     beta is Pearson r and ``se = sqrt((1-r^2)/(n_called-2))``. ``z`` is
     the OLS t statistic, retained under its historical name; ``p`` uses
-    the large-sample normal approximation ``erfc(|z|/sqrt(2))``, not an
-    exact finite-sample t test, and anticonservative far in the tail of
-    small scans: for exact tails use ``2 * scipy.stats.t.sf(abs(z), df)``
-    with ``df = n_called - 2 = (1 - beta**2) / se**2``. Perfect associations give signed infinity
-    and p=0. Untestable variants (<3 calls or a constant genotype/called
-    phenotype) have NaN outputs. The phenotype must be finite. Returns
+    the large-sample normal approximation ``erfc(|z|/sqrt(2))``. For exact
+    tails use ``2 * scipy.stats.t.sf(abs(z), n_called - 2)``, counting
+    nonmissing calls in each column. Perfect associations give signed
+    infinity and p=0. Untestable variants (<3 calls or a constant genotype
+    or called phenotype) have NaN outputs. The scan requires at least
+    three samples and a finite, nonconstant phenotype. Returns
     ``{"beta", "se", "z", "p"}`` on the standardized scale.
 
     Genotypes are converted to float64 a tile of columns at a time, so the
@@ -672,7 +763,7 @@ def gwas_scan(
     y = np.asarray(y, dtype=float)
     if G.ndim != 2 or y.ndim != 1 or G.shape[0] != y.size:
         raise ValueError("G and y must have the same number of samples")
-    if not np.isfinite(y).all() or y.size < 3 or y.std() == 0:
+    if y.size < 3 or not np.isfinite(y).all() or y.min() == y.max() or y.std() == 0:
         raise ValueError(_SCAN_INPUT_ERROR)
     n, m = G.shape
     # A global shift improves stability without changing any subset's OLS.
@@ -689,6 +780,9 @@ def gwas_scan(
 _SCAN_TILE_ELEMENTS = 2**21
 _SCAN_INPUT_ERROR = ("need a finite nonconstant phenotype, at least 3 samples, "
                      "and no infinite genotypes")
+# Moment subtraction loses relative accuracy when the centered sum of
+# squares is much smaller than the uncentered one.
+_SCAN_CANCEL_RTOL = np.cbrt(np.finfo(float).eps)
 
 
 def _scan_tile(G, y, yc):
@@ -696,27 +790,59 @@ def _scan_tile(G, y, yc):
     # Column-major, so the per-column reductions over samples run long
     # contiguous loops even when a large n leaves only a few columns per tile.
     Gd = np.array(G, dtype=np.float64, order="F")
+    minimum = G.min(axis=0) if G.dtype.kind in "biu" else None
+    if minimum is not None and np.all(minimum >= 0):
+        n = len(y)
+        varies = minimum < G.max(axis=0)
+        sum_g = Gd.sum(axis=0)
+        sum_g2 = np.einsum("ij,ij->j", Gd, Gd)
+        ss_g = sum_g2 - sum_g**2 / n
+        sum_y = yc.sum()
+        ss_y = yc @ yc - sum_y**2 / n
+        num = Gd.T @ yc - sum_g * (sum_y / n)
+        for j in np.flatnonzero(varies & (ss_g <= _SCAN_CANCEL_RTOL * sum_g2)):
+            x = Gd[:, j]
+            x = x - x[0]
+            x -= x.mean()
+            ss_g[j] = x @ x
+            num[j] = x @ yc
+        return _gwas_estimates(num, ss_g, ss_y, n, varies & (ss_g > 0) & (ss_y > 0))
     if np.isinf(Gd).any():
         raise ValueError(_SCAN_INPUT_ERROR)
-    m = Gd.shape[1]
     miss = (Gd < 0) | np.isnan(Gd)
     ok = ~miss
     cen = np.where(miss, 0.0, Gd)
     cnt = ok.sum(axis=0)
-    cen -= cen.sum(axis=0) / np.maximum(cnt, 1)
+    safe_cnt = np.maximum(cnt, 1)
+    sum_g = cen.sum(axis=0)
+    cen -= sum_g / safe_cnt
     cen[miss] = 0.0
     ss_g = np.einsum("ij,ij->j", cen, cen)
     sum_y = np.einsum("ij,i->j", ok, yc)
-    ss_y = np.einsum("ij,i->j", ok, yc * yc) - sum_y**2 / np.maximum(cnt, 1)
+    sum_y2 = np.einsum("ij,i->j", ok, yc * yc)
+    ss_y = sum_y2 - sum_y**2 / safe_cnt
     num = cen.T @ yc
-    # Constancy is tested exactly on the called values: the subtracted sums
-    # above leave roundoff (pseudo-random r) where the data have none.
-    valid = (cnt >= 3) & (ss_g > 0) & (ss_y > 0)
-    valid &= _called_varies(Gd, ok)
-    valid &= _called_varies(y[:, None], ok)
-    r, se, z = (np.full(m, np.nan) for _ in range(3))
-    r[valid] = np.clip(num[valid] / np.sqrt(ss_g[valid] * ss_y[valid]), -1.0, 1.0)
-    se[valid] = np.sqrt(np.maximum(1 - r[valid]**2, 0) / (cnt[valid] - 2))
+    # A called subset can sit far from the global phenotype mean. Center
+    # those subsets directly, using a local shift before taking the mean.
+    valid = (cnt >= 3) & _called_varies(Gd, ok) & _called_varies(y[:, None], ok)
+    for j in np.flatnonzero(valid & (ss_y <= _SCAN_CANCEL_RTOL * sum_y2)):
+        col = ok[:, j]
+        x, v = Gd[col, j], y[col]
+        x -= x[0]
+        v -= v[0]
+        x -= x.mean()
+        v -= v.mean()
+        ss_g[j], ss_y[j], num[j] = x @ x, v @ v, x @ v
+    valid &= (ss_g > 0) & (ss_y > 0)
+    return _gwas_estimates(num, ss_g, ss_y, cnt, valid)
+
+
+def _gwas_estimates(num, ss_g, ss_y, cnt, valid):
+    r, se, z = (np.full(num.size, np.nan) for _ in range(3))
+    denom = np.sqrt(ss_g[valid] * np.broadcast_to(ss_y, num.shape)[valid])
+    r[valid] = np.clip(num[valid] / denom, -1.0, 1.0)
+    df = np.broadcast_to(cnt, num.shape)[valid] - 2
+    se[valid] = np.sqrt(np.maximum(1 - r[valid]**2, 0) / df)
     with np.errstate(divide="ignore", invalid="ignore"):
         z[valid] = r[valid] / se[valid]
     return r, se, z
@@ -804,8 +930,7 @@ def shake_ld(
         raise ValueError("shrink must be in [0, 1]")
     rng = np.random.default_rng(seed)
     out = []
-    for (R, ix, factor), F in zip(entries, supplied):
-        factor = _noise_factor(R, factor, jitter, F)  # validates R unless supplied
+    for (R, ix, _), factor in zip(entries, _noise_factors(blocks, entries, jitter, supplied)):
         R = np.asarray(R, dtype=np.float64)
         if n_ref is None:
             pass  # R is the symmetrised population LD

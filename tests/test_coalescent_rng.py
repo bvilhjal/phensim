@@ -58,6 +58,7 @@ def test_pure_python_kernels_leave_global_rng_untouched(monkeypatch):
         np.random.set_state(outer_state)
 
 
+@pytest.mark.numba
 @pytest.mark.parametrize("disable_jit", ["0", "1"])
 def test_coalescent_rng_isolation_in_actual_numba_modes(tmp_path, disable_jit):
     pytest.importorskip("numba")

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+from pathlib import Path
+
 import numpy as np
 
 __all__ = ["write_plink"]
 
 _BED_MAGIC = b"\x6c\x1b\x01"
+_PLINK_MAX_POSITION = 2**31 - 2
 
 #: Standard textual PLINK chromosome labels (codes 23/24/25/26).
 _CHROM_LABELS = {"X", "Y", "XY", "MT"}
@@ -28,7 +33,7 @@ def _plink_genotypes(G) -> tuple:
     if np.issubdtype(G.dtype, np.integer) or G.dtype == np.bool_:
         # Integer and boolean matrices cannot hold infinities or NaN.
         missing = G < 0
-        if np.any(~missing & (G > 2)):
+        if np.any(G > 2):
             raise ValueError(
                 "called genotypes must be 0, 1 or 2 (missing: negative or NaN)")
     else:
@@ -80,25 +85,22 @@ def _plink_chromosomes(chromosome, m: int) -> list:
 def _plink_positions(position, m: int) -> np.ndarray:
     """Per-variant base-pair positions normalized to int64."""
     if position is None:
-        return np.arange(1, m + 1, dtype=np.int64)
+        if m <= _PLINK_MAX_POSITION:
+            return np.arange(1, m + 1, dtype=np.int64)
+        raise ValueError(f"default base-pair values exceed {_PLINK_MAX_POSITION}")
     pos = np.asarray(position)
     if pos.ndim != 1 or pos.shape[0] != m:
         raise ValueError("position must be a 1-D array with one entry per variant")
     if not np.issubdtype(pos.dtype, np.number) or np.iscomplexobj(pos):
         raise ValueError("position must contain real numeric base-pair values")
-    if np.issubdtype(pos.dtype, np.integer):
-        # Compare in the original precision: a float64 roundtrip would
-        # silently round integer positions above 2**53.
-        if np.any(pos < 0) or np.any(pos > np.iinfo(np.int64).max):
-            raise ValueError(
-                "position must be nonnegative integral base-pair values")
-        return pos.astype(np.int64)
-    pos = pos.astype(np.float64)
-    if (not np.isfinite(pos).all() or np.any(pos < 0)
-            or np.any(pos != np.floor(pos))
-            or np.any(pos >= float(np.iinfo(np.int64).max))):
-        raise ValueError(
-            "position must be finite nonnegative integral base-pair values")
+    message = f"position must contain integral base-pair values in [0, {_PLINK_MAX_POSITION}]"
+    if np.issubdtype(pos.dtype, np.floating):
+        if np.any(pos != np.floor(pos)):
+            raise ValueError(message)
+        # A float32 comparison would round the upper bound up to 2**31.
+        pos = np.asarray(pos, dtype=np.float64)
+    if not np.all((pos >= 0) & (pos <= _PLINK_MAX_POSITION)):
+        raise ValueError(message)
     return pos.astype(np.int64)
 
 
@@ -119,6 +121,8 @@ def _plink_sample_ids(sample_ids, n: int) -> list:
             raise ValueError(
                 "sample_ids must be nonempty strings without whitespace or "
                 "control characters")
+        if text == "0":
+            raise ValueError("sample_ids must not contain the reserved PLINK IID '0'")
         out.append(text)
     if len(set(out)) != n:
         raise ValueError("sample_ids must be unique")
@@ -163,6 +167,15 @@ def _encode_bed(missing, G, n: int, m: int) -> bytes:
     return packed.T.tobytes()
 
 
+def _file_present(path: Path) -> bool:
+    """Distinguish a missing directory entry from an inaccessible one."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def write_plink(
     G: np.ndarray,
     prefix: str,
@@ -182,12 +195,17 @@ def write_plink(
     Called values must be 0, 1 or 2; fractional dosages cannot
     be represented by PLINK 1 binary hard calls. Chromosomes may be
     nonnegative integer codes (including 0) or the standard X/Y/XY/MT
-    labels; positions are nonnegative integral base-pair values (0 is
-    the PLINK "unknown" position). Variant ids are ``sim_<chr>_<pos>``;
+    labels. PLINK 1.9 accepts base-pair positions from 0 (unknown) through
+    2,147,483,646 and reserves the sample IID ``0``. Variant ids are ``sim_<chr>_<pos>``;
     the second and later variants at the same chromosome and position get
     ``_2``, ``_3``, ... appended, so ids stay unique for ``--extract`` and
-    ``--score``. All genotype and metadata validation
-    completes before any output file is opened.
+    ``--score``. The writer stages all three files before replacing the
+    destination files. It publishes the BED last and restores the previous
+    files on publication failure when the filesystem permits recovery.
+    Concurrent writers to one prefix are refused. Readers should open the
+    three files after the write completes. An interrupted write or a failed
+    rollback may leave backups in the staging directory.
+
     Encoding is tiled by variants: ``block_size`` defaults to at most
     256 columns and about one million calls per tile. This also supports
     memory-mapped input without a whole-matrix missing mask or BED payload.
@@ -198,19 +216,52 @@ def write_plink(
     n, m = G.shape
     from phensim.genotypes import _positive_int
     block_size = max(1, min(256, (1 << 20) // n)) if block_size is None else _positive_int("block_size", block_size)
-    for start in range(0, m, block_size):
-        _plink_genotypes(G[:, start:start + block_size])
     chrom = _plink_chromosomes(chromosome, m)
     pos = _plink_positions(position, m)
     sids = _plink_sample_ids(sample_ids, n)
-    with open(f"{prefix}.fam", "w") as fh:
-        for s in sids:
-            fh.write(f"0 {s} 0 0 0 -9\n")
-    with open(f"{prefix}.bim", "w") as fh:
-        for c, vid, p in zip(chrom, _plink_variant_ids(chrom, pos), pos):
-            fh.write(f"{c} {vid} 0 {p} A G\n")
-    with open(f"{prefix}.bed", "wb") as fh:
-        fh.write(_BED_MAGIC)
-        for start in range(0, m, block_size):
-            tile, missing = _plink_genotypes(G[:, start:start + block_size])
-            fh.write(_encode_bed(missing, tile, n, tile.shape[1]))
+    suffixes = (".bed", ".bim", ".fam")
+    targets = [Path(f"{prefix}{suffix}") for suffix in suffixes]
+    stage = Path(f"{prefix}.plink-write")
+    stage.mkdir()
+    keep_stage = False
+    try:
+        for path in targets:
+            if path.exists() and not path.is_file() and not path.is_symlink():
+                raise OSError(f"PLINK destination is not a regular file: {path}")
+        with (stage / "new.fam").open("w") as fh:
+            for s in sids:
+                fh.write(f"0 {s} 0 0 0 -9\n")
+        with (stage / "new.bim").open("w") as fh:
+            for c, vid, p in zip(chrom, _plink_variant_ids(chrom, pos), pos):
+                fh.write(f"{c} {vid} 0 {p} A G\n")
+        with (stage / "new.bed").open("wb") as fh:
+            fh.write(_BED_MAGIC)
+            for start in range(0, m, block_size):
+                tile, missing = _plink_genotypes(G[:, start:start + block_size])
+                fh.write(_encode_bed(missing, tile, n, tile.shape[1]))
+
+        files = [(target, stage / f"new{suffix}", stage / f"old{suffix}")
+                 for target, suffix in zip(targets, suffixes)]
+        try:
+            for target, _, backup in files:
+                if _file_present(target):
+                    os.replace(target, backup)
+            for target, staged, _ in reversed(files):
+                os.replace(staged, target)
+        except BaseException:
+            try:
+                # The staging directory shows which renames took effect
+                # even if an interruption followed a successful rename.
+                for target, staged, _ in files:
+                    if not _file_present(staged):
+                        target.unlink(missing_ok=True)
+                for target, _, backup in reversed(files):
+                    if _file_present(backup):
+                        os.replace(backup, target)
+            except BaseException as error:
+                keep_stage = True
+                raise OSError(f"PLINK rollback failed; recover files from {stage}") from error
+            raise
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage)

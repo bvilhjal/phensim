@@ -212,6 +212,7 @@ def test_sites_are_segregating_and_in_physical_order():
     np.testing.assert_array_equal(af, ac / 100)
 
 
+@pytest.mark.numba
 @needs_jit
 def test_ld_decays_with_distance():
     G, pos, af = coal.simulate_dosages(300, 1e6, recomb_rate=1e-8, mut_rate=1e-8, seed=1)
@@ -226,6 +227,7 @@ def test_ld_decays_with_distance():
     assert near > 0.1 and near > far > 0.0
 
 
+@pytest.mark.numba
 @needs_jit
 def test_buffers_grow_under_high_recombination():
     # rho ~ 8000 overflows the first segment/edge/node buffers; the retry
@@ -237,6 +239,7 @@ def test_buffers_grow_under_high_recombination():
     assert np.all(np.diff(pos) >= 0)
 
 
+@pytest.mark.numba
 @needs_jit
 def test_memory_scales_with_output_not_haplotypes():
     import tracemalloc
@@ -306,3 +309,21 @@ def test_msprime_site_counts_match_the_conditional_tree_length():
                                   discrete_genome=False, random_seed=s)
         residual[s - 1] = dos.shape[1] - mu * L * ts.first().total_branch_length
     assert abs(residual.mean()) < 4 * residual.std(ddof=1) / np.sqrt(reps)
+
+
+@pytest.mark.parametrize("index,limit,status", [(0, 4, 1), (10, 1, 2), (14, 4, 3)])
+def test_hudson_reports_exhausted_buffer(index, limit, status):
+    buffers = _hudson_buffers()
+    buffers[index] = buffers[index][:limit]
+    # Force recombination first for the segment test and coalescence otherwise.
+    rec = 1e-3 if status == 1 else 0.
+    result = coal._call_random_kernel(coal._hudson, 4, 1e5, rec, 1e4, 7, *buffers)
+    assert result[0] == status
+
+
+def test_mutation_buffer_overflow_signals_retry():
+    child, parent = np.array([0]), np.array([1])
+    status, _ = coal._call_random_kernel(
+        coal._draw_mutations, child, parent, np.array([0.]), np.array([1.]),
+        np.array([0., 100.]), 1, 1., 7, np.empty(1), np.empty(1, dtype=np.int64))
+    assert status == 1

@@ -284,3 +284,15 @@ def test_pedigree_warns_when_the_lineage_ends_early():
     with pytest.warns(RuntimeWarning, match="ended after 1 of 3"):
         ids, father, mother = simulate_pedigree(2, 3, seed=0)
     assert len(ids) == len(father) == len(mother)
+
+
+def test_selected_kinship_with_eviction_and_cycle():
+    from phensim.pedigree import _SelectedKinship, _kinship_A
+    sire, dam = [-1, -1, 0, 0], [-1, -1, 1, 2]
+    selected = _SelectedKinship(sire, dam, [[2, 3], [2], [3], []], cache_max_entries=1)
+    dense = _kinship_A(sire, dam)
+    for i, j in np.ndindex(4, 4):
+        assert selected._pair(i, j) == dense[i, j]
+        assert len(selected._cache) <= 1
+    with pytest.raises(ValueError, match="cycle"):
+        _SelectedKinship([1, 0], [-1, -1], [[1], [0]])

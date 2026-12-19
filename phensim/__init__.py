@@ -1,6 +1,6 @@
 """phensim: genotype and phenotype simulators for genetic studies."""
 
-__version__ = "1.0.3"
+__version__ = "1.1.0"
 
 __all__ = [
     "simulate_independent",

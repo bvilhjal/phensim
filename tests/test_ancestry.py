@@ -63,10 +63,10 @@ def test_drift_frequencies_variance_controls_and_seed():
     assert f.shape == (3, 40_000) and f.dtype == np.float64
     np.testing.assert_array_equal(f[0], p)
     for row, F in zip(f[1:], [0.05, 0.2]):
-        assert abs(np.var(row) / (0.4 * 0.6) - F) < 0.1 * F
+        assert abs(np.var(row) / (0.4 * 0.6) - F) < 0.04 * F
         assert abs(row.mean() - 0.4) < 0.005
     normal = phensim.drift_frequencies(40_000, 1, 0.05, ancestral=p, model="normal", seed=4)
-    assert abs(np.var(normal) / 0.24 - 0.05) < 0.005
+    assert abs(np.var(normal) / 0.24 - 0.05) < 0.002
     clipped = phensim.drift_frequencies(5_000, 2, 0.5, seed=1)
     assert clipped.min() >= 0.01 and clipped.max() <= 0.99
     np.testing.assert_array_equal(clipped, phensim.drift_frequencies(5_000, 2, 0.5, seed=1))

@@ -55,10 +55,13 @@ trait = phensim.simulate_trait(G, seed=12, genotype_block_size=128)
 phensim.write_plink(G, "cohort", chromosome=chrom)
 ```
 
-On an Apple M2 Pro with one BLAS thread and Numba installed, this example
-ran in 24 seconds with a peak resident set of 1.1 GB, and wrote a 600 MB
-`cohort.npy` and a 150 MB `cohort.bed`; check the disk space before scaling
-it up. The example uses controlled AR(1) LD and synthetic mutation ages. It
+Allow about 752 MB of disk space for the output, including 600 MB for
+`cohort.npy` and 150 MB for `cohort.bed`. On 19 December 2026 one run of
+this example on a shared Apple M2 Pro took 19.4 s and reached 959 MB
+peak RSS, including compilation with an empty Numba cache (Numba 0.66,
+NumPy 2.4.6, one thread each for BLAS and Numba).
+
+The example uses controlled AR(1) LD and synthetic mutation ages. It
 does not reproduce human LD or a fitted demographic history. The same API accepts
 empirical phased arrays and calibrated map/age inputs, including read-only
 memory maps. Supplying infinite ages explicitly disables allele erosion.
@@ -71,6 +74,11 @@ sample batch plus the reference and O(n) population labels. It never stores
 all segment records or both full synthetic haplotype matrices. PLINK writing
 validates and packs bounded variant tiles. `genotype_block_size` similarly
 avoids the full float64 genotype factor during phenotype generation.
+
+Copying and output take $O(nm)$ work. Reference validation adds
+$O(N_{\mathrm{ref}}m)$ for $N_{\mathrm{ref}}$ reference diploids.
+For $S$ copied segments and at most $k_{\max}$ variants per chromosome,
+binary searches for the segment endpoints add $O(S\log k_{\max})$.
 
 `backend="auto"` uses optional Numba (`pip install -e '.[fast]'`) for references
 in native byte order. Other byte orders fall back to NumPy without copying

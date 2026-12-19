@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import resource
 import shutil
@@ -12,15 +13,18 @@ import time
 
 import numpy as np
 import phensim
+# Direct script entry also works under python -P.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from coalescent_backend import self_current_rss_bytes
-from hapnest_scaling import power_guard
+from hapnest_scaling import THREADS, environment, power_guard
 
 
 def worker(args):
+    hap_seed, trait_seed = 3400 + args.rep, 73
     ref = np.load(args.reference)
     G = phensim.simulate_hapnest(ref["H"], 10000, ref["cm"], np.full(12000, 1000.),
           reference_populations=ref["pops"], sample_populations=np.arange(10000)%3,
-          chromosome=ref["chrom"], seed=3400+args.rep)
+          chromosome=ref["chrom"], seed=hap_seed)
     base, stop = self_current_rss_bytes(), threading.Event()
     peak = [base]
     def poll():
@@ -30,8 +34,8 @@ def worker(args):
     name = f"{args.mode}-{args.rep}"
     before = time.perf_counter()
     if args.mode.startswith("trait"):
-        tr = phensim.simulate_trait(G, seed=73,
-                 genotype_block_size=128 if args.mode.endswith("tiled") else None)
+        tr = phensim.simulate_trait(G, seed=trait_seed,
+                 genotype_block_size=128 if args.mode.endswith("tiled") else G.shape[1])
     else:
         prefix = args.out/name
         if args.mode.endswith("tiled"):
@@ -46,10 +50,11 @@ def worker(args):
     elapsed = time.perf_counter()-before
     peak[0] = max(peak[0], self_current_rss_bytes())
     stop.set(); monitor.join()
-    result = dict(mode=args.mode, rep=args.rep, n=10000, m=12000,
+    result = dict(hapnest_seed=hap_seed, mode=args.mode, rep=args.rep, n=10000, m=12000,
                   wall_seconds=elapsed, baseline_rss_bytes=base, sampled_peak_rss_bytes=peak[0],
                   process_peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform == "darwin" else 1024))
     if args.mode.startswith("trait"):
+        result["trait_seed"] = trait_seed
         np.savez(args.out/f"{name}.npz", **tr)
     else:
         result["bed_sha256"] = hashlib.sha256(prefix.with_suffix(".bed").read_bytes()).hexdigest()
@@ -76,15 +81,16 @@ def main():
     for name in [Path(__file__).name,"hapnest_scaling.py","coalescent_backend.py"]:
         shutil.copy(Path(__file__).with_name(name),src/name)
     shutil.copy(Path(__file__).with_name("hapnest_plan.md"),args.out/"plan.md")
+    (args.out/"environment.json").write_text(json.dumps(environment(), indent=2)+"\n")
     (args.out/"inputs.json").write_text(json.dumps(dict(
         reference=str(args.reference), reference_sha256=hashlib.sha256(args.reference.read_bytes()).hexdigest(),
-        source_sha256={str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest() for p in src.rglob("*.py")}),indent=2)+"\n")
+        source_sha256={str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(src.rglob("*.py"))}),indent=2)+"\n")
     modes = ["trait-dense","trait-tiled","plink-dense","plink-tiled"]
     for rep in range(1,4):
         for mode in modes[rep-1:]+modes[:rep-1]:
             power_guard()
             subprocess.run([sys.executable,str(Path(__file__).resolve()),"--out",str(args.out),
-                "--reference",str(args.reference),"--worker","--mode",mode,"--rep",str(rep)],check=True)
+                "--reference",str(args.reference),"--worker","--mode",mode,"--rep",str(rep)],env={**os.environ, **THREADS},check=True)
         a,b = [np.load(args.out/f"trait-{mode}-{rep}.npz") for mode in ("dense","tiled")]
         for key in a.files:
             np.testing.assert_allclose(a[key],b[key],rtol=2e-12,atol=2e-12)

@@ -23,11 +23,19 @@ def test_independent_shapes_and_sfs():
         assert G.shape == (120, 500)
         assert G.dtype == np.int8
         assert set(np.unique(G)) <= {0, 1, 2}
-        af = G.mean(0) / 2
-        maf = np.minimum(af, 1 - af)  # sites may carry either orientation
-        assert (maf >= 0).all() and (maf <= 0.5 + 1e-9).all()
+        # Reconstruct the specified frequency law before random orientation.
+        rng = np.random.default_rng(1)
         if dist == "fixed":
-            assert (maf > 0).all()
+            f = np.full(500, .3)
+        elif dist == "beta":
+            f = rng.beta(.35, 1, 500) / 2
+        elif dist == "rare":
+            f = np.clip(rng.exponential(.02, 500), 1e-4, .5)
+        else:
+            f = rng.uniform(.1 if dist == "common" else .01, .5, 500)
+        oriented = np.where(rng.random(500) < .5, 1 - f, f)
+        np.testing.assert_array_equal(G, rng.binomial(2, oriented, G.shape))
+
 
 
 @pytest.mark.parametrize("model", ["normal", "balding-nichols"])
@@ -59,9 +67,9 @@ def test_ar1_blocks_contract_and_ld():
     assert [b.size for b in blocks] == sizes.tolist()
     Z = G.astype(float)
     Z = (Z - Z.mean(0)) / np.where(Z.std(0) > 0, Z.std(0), 1)
-    adj = np.mean(np.abs(np.diag(Z.T @ Z / Z.shape[0], 1)))
-    far = np.mean(np.abs((Z[:, :-150].T @ Z[:, 150:] / Z.shape[0]).diagonal()))
-    assert adj > far  # LD within blocks, decay across block edges
+    adj = np.mean(np.abs((Z[:, :-1] * Z[:, 1:]).mean(0)))
+    far = np.mean(np.abs((Z[:, :-150] * Z[:, 150:]).mean(0)))
+    assert adj > .5 and adj > 2 * far
     af = G.mean(0) / 2
     assert abs(af.mean() - 0.3) < 0.02
 
@@ -98,9 +106,9 @@ def test_haplotype_blocks_have_ld():
     Z = G.astype(float)
     Z = (Z - Z.mean(0)) / np.where(Z.std(0) > 0, Z.std(0), 1)
     # average within-block vs across-block correlation
-    adj = np.mean(np.abs(np.diag(Z.T @ Z / Z.shape[0], 1)[::10]))
-    far = np.mean(np.abs((Z[:, :-110].T @ Z[:, 110:] / Z.shape[0]).diagonal()[::10]))
-    assert adj > far
+    adj = np.mean(np.abs((Z[:, :-1] * Z[:, 1:]).mean(0)[::10]))
+    far = np.mean(np.abs((Z[:, :-110] * Z[:, 110:]).mean(0)[::10]))
+    assert adj > .1 and adj > 2 * far
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -189,7 +197,7 @@ def test_binary_trait_prevalence():
     G = phensim.simulate_haplotype_blocks(5000, 1000, seed=13)
     tr = phensim.simulate_binary_trait(G, prevalence=0.1, h2=0.5, n_causal=10, seed=14)
     assert set(np.unique(tr["y"])) <= {0.0, 1.0}
-    assert 0.07 < tr["y"].mean() < 0.13
+    assert abs(tr["y"].mean() - .1) < 4 * np.sqrt(.09 / len(G))
 
 
 def test_confounded_trait_structure_loads():
@@ -353,10 +361,6 @@ def test_ar1_blocks_accept_counted_allele_frequencies_above_one_half():
     lambda: phensim.simulate_ar1_blocks(5, [10], maf=1.2),
     lambda: phensim.simulate_ar1_blocks(5, [10], method="bogus"),
     lambda: phensim.simulate_coalescent(10, 100, block_size=200),
-    lambda: phensim.simulate_coalescent(10, 100, mut_rate=0),
-    lambda: phensim.simulate_coalescent(10, 100, min_maf=0.5),
-    lambda: phensim.simulate_coalescent(10, 100, Ne=-1),
-    lambda: phensim.simulate_coalescent(10, 100, recomb_rate=-1e-8),
     lambda: phensim.simulate_by_mutation_rate(0, 1e4),
     lambda: phensim.simulate_by_mutation_rate(10, 0.5),
     lambda: phensim.simulate_by_mutation_rate(10, np.inf),
@@ -500,9 +504,16 @@ def test_ar1_scan_and_cholesky_share_the_ld_shape():
         return np.mean([np.diag(R, 1)[b[:-1]].mean() for b in blocks])
 
     scan, chol = mean_lag1("scan"), mean_lag1("cholesky")
-    assert scan > 0.5 and abs(scan - chol) < 0.05
+    assert scan > 0.5 and abs(scan - chol) < 1e-5
 
 
 def test_by_mutation_rate_allows_zero_mutation_rate():
     G = phensim.simulate_by_mutation_rate(5, 1e4, mut_rate=0, seed=1)
     assert G.shape == (5, 0)
+
+
+@pytest.mark.parametrize("param,value", [("mut_rate", 0), ("min_maf", .5),
+                                         ("Ne", -1), ("recomb_rate", -1e-8)])
+def test_coalescent_parameter_validation(param, value):
+    with pytest.raises(ValueError, match=param):
+        phensim.simulate_coalescent(10, 100, block_size=100, **{param: value})

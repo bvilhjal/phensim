@@ -98,10 +98,19 @@ def test_raw_consumers_do_not_prepare_and_factor_per_block(monkeypatch):
         return real_factor(R)
 
     monkeypatch.setattr(ss, "_covariance_factor", spy)
+    real_check = ss._check_psd
+    checked = []
+
+    def check(R):
+        checked.append(1)
+        return real_check(R)
+
+    monkeypatch.setattr(ss, "_check_psd", check)
+    # Effects require a PSD verdict but no random LD noise.
+    ss.simulate_effects(blocks, architecture="polygenic", seed=1)
+    assert len(checked) == len(blocks) and not calls
     beta = np.zeros(7)
     for consume in (
-            lambda: ss.simulate_effects(blocks, architecture="polygenic",
-                                        seed=1),
             lambda: ss.simulate_sumstats(beta, blocks, 100, seed=1),
             lambda: ss.simulate_sumstats_pair(beta, beta, blocks, 100,
                                               seed=1),

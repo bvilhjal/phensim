@@ -6,14 +6,18 @@ kinship matrices and PLINK files. Each simulator returns the values it drew
 the data from, so a method can be scored against the truth. This guide
 helps choose a model for each task and shows how to call it; the equations
 behind each model are in [technical.md](technical.md), and the measured
-validation is in `report/phensim_report.pdf`.
+validation is in the [technical report](../report/phensim_report.pdf).
+
+Use the [source installation](../README.md#install) for this guide.
+The examples use version 1.1.0. PyPI 1.0.1 predates the fix that separates
+the default streams for effects and GWAS noise.
 
 ```sh
-pip install "phensim[fast,msprime]"      # fast = Numba, msprime = second coalescent backend
+pip install -e ".[fast,msprime]"  # from this checkout's root
 ```
 
 Each example below runs on its own after `import numpy as np` and
-`import phensim`, and takes a few seconds. Parts of the code, tests and
+`import phensim`. Parts of the code, tests and
 documentation were developed with AI assistance under human review; see the
 README's *AI-assisted development* note.
 
@@ -24,7 +28,7 @@ Table 1. Simulation tasks, public entrypoints and returned truth.
 | Task | Functions | Ground truth returned |
 |---|---|---|
 | Genotypes without LD | `simulate_independent`, `simulate_population_structure` | population labels (structure) |
-| Genotypes with block LD | `simulate_ar1_blocks`, `simulate_haplotype_blocks`, `realistic_block_sizes` | block index arrays |
+| Genotypes with block LD | `simulate_ar1_blocks`, `simulate_haplotype_blocks`, `realistic_block_sizes` | dosages and block indices, dosages alone, and block lengths, respectively |
 | Genotypes from the coalescent | `simulate_coalescent`, `simulate_by_mutation_rate` | contiguous LD blocks; columns in physical order |
 | Several populations, admixture | `drift_frequencies`, `simulate_populations`, `simulate_admixed`, `simulate_split_coalescent` | per-population frequencies; labels; local ancestry |
 | Independent chromosomes | `simulate_genome` | chromosome labels; exact zero-LD chromosome blocks |
@@ -52,11 +56,11 @@ Table 2. Genotype models and their intended uses.
 |---|---|---|
 | `simulate_independent` | GWAS nulls and unit tests without LD | instant |
 | `simulate_population_structure` | Stratification experiments with K populations drifted by `fst` | instant |
-| `simulate_ar1_blocks` | Tunable geometric LD decay and fixed block boundaries | one pass |
+| `simulate_ar1_blocks` | Geometric latent correlation and fixed block boundaries | per block of width $k$: $O(k^3+nk^2)$ by default, $O(nk)$ with `method="scan"` |
 | `simulate_haplotype_blocks` | Inexpensive haplotype sharing within blocks | one pass |
 | `simulate_coalescent` | Recombination-driven LD and a coalescent allele-frequency spectrum at a target SNP count | seconds |
 | `simulate_by_mutation_rate` | Scaling studies with a seed-fixed genealogy and mutation-rate-controlled SNP density | seconds |
-| `simulate_hapnest` / `iter_hapnest` | Cohorts defined by a phased reference panel and mutation ages | O(nm), batched |
+| `simulate_hapnest` / `iter_hapnest` | Cohorts defined by a phased reference panel and mutation ages | $O(nm)$ copying and output, plus reference validation and a map search per segment |
 
 ```python
 import numpy as np
@@ -78,9 +82,13 @@ Which model to use depends on what the method under test assumes about LD.
 AR(1) and haplotype blocks are cheap, and their block boundaries are known
 exactly, which makes them a good choice for unit tests and for methods that
 take LD blocks as given. On the other hand, their LD stops at the block
-edges. Within an AR(1) block it decays at one fixed rate. A haplotype block
+edges. Within an AR(1) block the latent correlation decays geometrically
+with marker-index distance. Hard-call correlations also depend on allele
+frequencies. A haplotype block
 copies whole founder haplotypes, so all its pairs of sites are alike in
-expectation and its LD does not decay with distance inside the block. A method that is
+expectation and its LD does not decay with distance inside the block. The
+founder simulator's blocks follow `block_size`, with a shorter final block
+when needed. A method that is
 sensitive to how LD decays with distance, such as one that chooses an LD
 window, can therefore look better on block LD than on real data. In
 practice, we recommend developing against AR(1) blocks and then checking
@@ -119,9 +127,11 @@ G_adm, local = phensim.simulate_admixed(800, freqs, [50] * 80,
                                         generations=8, cm=0.01, rho=[0.9, 0.5], seed=4)
 ```
 
-`local` is `(n, 2, m)`: the ancestry of each haplotype at each variant,
-enough for per-haplotype genetic values such as
-`sum_k (local == k) * beta_k` on phased output (`phased=True`). Tract
+`local` is `(n, 2, m)`, the ancestry of each haplotype at each variant.
+With `phased=True`, let `H` be the returned phased alleles and let
+`beta[k, j]` be the per-allele effect in ancestry `k` at variant `j`.
+`(H * beta[local, np.arange(H.shape[-1])]).sum(axis=(1, 2))` gives one
+genetic score per individual. Tract
 length is set by `generations` and the map: junctions occur at rate
 `generations` per Morgan, so pass a realistic `cm` map (or spacing) and
 `chromosome` labels.
@@ -151,19 +161,22 @@ G, blocks, chrom = phensim.simulate_genome(4000, 22_000, 22, seed=1)
 ```
 
 Chromosome `c` (counting from 1) is drawn with seed
-`seed * n_chromosomes + c`, so `seed=0` is valid -- the scheme of the
-family's `genome(rep)` benchmarks, which `simulate_genome(min_maf=0.02,
-seq_len=0.6e6, mut_rate=3e-8, seed=rep)` reproduces bit for bit. Pass its `chrom` on as the
-`chromosome=` argument of `simulate_admixed`, `write_plink` or
-`loco_kinships`.
+`seed * n_chromosomes + c`, so `seed=0` is valid. The family's
+`genome(rep)` benchmarks use that scheme. For bit parity, set
+`min_maf=0.02, seq_len=0.6e6, mut_rate=3e-8, seed=rep` and use the matching
+backend and draw protocol. With `seq_len=None`, the initial segment length
+uses each chromosome's SNP target. Pass `chrom` as `chromosome=` to
+`simulate_admixed` or `write_plink`, and as `chromosomes=` to `loco_kinships`.
 
 ## Meta-analysis summary statistics
 
 `simulate_meta_sumstats` draws each population's GWAS under its own LD and
 adds the fixed-effect meta-analysis. Sampling noise is independent across
-populations (ancestry-stratified GWAS share no participants), and on the
-standardized oracle scale `se^2 = 1/n`, so the inverse-variance weights are
-`n_k / sum(n)`:
+populations. With default factors and zero jitter, the standardized oracle
+has `se^2 = 1/n` and the inverse-variance weights are `n_k / sum(n)`.
+A common jitter leaves those weights unchanged and scales the variances.
+Supplied factors set variances through their squared row norms. A population
+with supplied factors requires zero jitter.
 
 ```python
 # two reference panels with different LD, and each ancestry's sample LD
@@ -252,9 +265,10 @@ beta = phensim.simulate_effects(ld, h2=0.3, n_causal=50, seed=1)
 beta = phensim.simulate_effects(ld, h2=0.3, p=0.01, seed=1)    # each variant causal w.p. p
 bhat = phensim.simulate_sumstats(beta, ld, n=50_000, seed=2)   # R beta + N(0, R/n)
 
-# effects and noise above use different seeds; one integer for both would
-# reuse a random vector (noise parallel to the truth). One Generator also works:
-# rng = np.random.default_rng(1); simulate_effects(..., seed=rng); simulate_sumstats(..., seed=rng)
+# One advancing Generator also gives effects and noise separate draws:
+# rng = np.random.default_rng(1)
+# beta = phensim.simulate_effects(ld, h2=0.3, n_causal=50, seed=rng)
+# bhat = phensim.simulate_sumstats(beta, ld, n=50_000, seed=rng)
 
 # two traits: shared causal variants with correlated effects, each at its own h2
 b1, b2 = phensim.simulate_effects_pair(ld, 0.3, 0.5, rho=0.6, p=0.05, seed=3)
@@ -273,9 +287,8 @@ Two options control the noise factor when the default is not appropriate:
 - `factors=[...]` supplies one factor per block, for example a clipped
   eigen-root of thresholded LD that is not positive semidefinite.
 
-With these options phensim reproduces the historical family benchmark draws
-bit for bit (`tests/test_family_parity.py`), so a sibling can switch to it
-without changing those seeded results.
+With these options and the matching input LD and seed, phensim reproduces
+the historical family draws tested in `tests/test_family_parity.py`.
 
 `simulate_effects(architecture="maf")` uses ldpred3's `alpha`: the per-allele
 effect variance is proportional to `[2f(1-f)]^alpha`, so `alpha = -1` is flat
@@ -321,7 +334,8 @@ phensim.write_plink(G, "cohort", chromosome=chrom, position=pos,
 Negative values and NaN are written as missing. Fractional dosages are
 rejected, because PLINK 1 stores hard calls. Variant IDs are
 `sim_<chr>_<pos>`, with `_2`, `_3`, ... added to repeated positions so every ID
-is unique. Every check runs before any file is opened.
+is unique. The FAM file uses family ID 0, unknown sex (0) and missing
+phenotype (-9).
 
 The BIM alleles are `A G`, and phensim's dosage counts `G`. PLINK, however,
 may choose a different counted allele when it loads the data. To score with
@@ -336,19 +350,53 @@ training genotypes (`G[:, causal].std(0)`), add the `sum` modifier (PLINK
 For complete genotypes this recovers `q` to rounding; scoring the effects
 as returned does not.
 
+### Scanning an ascertained cohort
+
+Select genotype rows with the sampled indices so that the binary phenotype
+and genotype rows stay in the same order. `gwas_scan` fits marginal
+standardized OLS for the sampled 0/1 phenotype. For PLINK 1.9's allelic
+test, write a separate phenotype file with controls coded 1 and cases 2.
+
+```python
+G, blocks = phensim.simulate_coalescent(1000, 200, 200, seed=1)
+cc = phensim.simulate_binary_trait(G, prevalence=0.10, h2=0.5, seed=2)
+study = phensim.ascertain_case_control(cc, n_cases=50, n_controls=200, seed=3)
+G_study = G[study["index"]]
+y_study = study["case_control"]
+scan = phensim.gwas_scan(G_study, y_study)
+
+iids = [f"id{i}" for i in study["index"]]
+phensim.write_plink(G_study, "study", sample_ids=iids)
+with open("study.pheno", "w") as out:
+    for iid, case in zip(iids, y_study):
+        out.write(f"0 {iid} {int(case) + 1}\n")
+```
+
+```sh
+plink --bfile study --pheno study.pheno --allow-no-sex --assoc --out study
+```
+
+With the FAM's unknown-sex code, `--allow-no-sex` keeps the supplied
+phenotypes in the analysis. PLINK writes `study.assoc`.
+
 ## Reproducibility
 
-- Every simulator takes `seed`: an integer, `None`, or a
-  `numpy.random.Generator` whose stream continues across calls. Give
-  composed calls distinct integers or one Generator. In the summary-statistic
-  functions an omitted seed is a fixed stream of each function's own, so
-  default calls do not share draws.
-- Two coalescent functions take integer seeds only, because the seed fixes
-  the genealogy: `simulate_by_mutation_rate` needs `[1, 2**31)` (the built-in
-  kernel would otherwise alias large seeds), and `simulate_genome` takes
-  `[0, 2**31)`, since its chromosome seeds start at 1. `simulate_coalescent`
-  and `simulate_split_coalescent` draw replicate seeds from NumPy and accept
-  any NumPy seed.
+- The summary-statistic functions accept integers, NumPy Generators,
+  `SeedSequence` objects and `None`. Omit `seed` for a reproducible stream
+  keyed to the function, or pass `None` for fresh entropy. In composed
+  simulations, use one advancing Generator, distinct integers, or distinct
+  children from `np.random.SeedSequence(1).spawn(2)`. Reusing the same
+  integer or SeedSequence restarts its stream.
+- The independent, structured, AR(1), founder, block-size, drift,
+  discrete-population, admixed and HAPNEST simulators also use
+  function-specific streams when you omit the seed. For these nine
+  functions, pass `seed=0` to replay the previous defaults. Pedigree calls
+  use fresh entropy by default.
+- `simulate_by_mutation_rate` accepts an integer in `[1, 2**31)`.
+  `simulate_genome` accepts a nonnegative integer satisfying
+  `(seed + 1) * n_chromosomes <= 2**31 - 1`. Both accept `None` for fresh
+  entropy. `simulate_coalescent` and `simulate_split_coalescent` draw
+  replicate seeds from NumPy and also accept a Generator or SeedSequence.
 - Seeded outputs can change between versions; `CHANGELOG.md` lists every
   change. Record `phensim.__version__` and the git revision with your results.
 - Sibling caches also record source revisions. bipred hashes

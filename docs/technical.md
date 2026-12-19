@@ -1,9 +1,8 @@
 # phensim technical reference
 
 This reference defines the models, algorithms and numerical conventions.
-See [guide.md](guide.md) for examples and `report/phensim_report.pdf` for
-measured validation and costs; the report records the version and revision
-its measurements were taken at.
+See [guide.md](guide.md) for examples and the [technical report](../report/phensim_report.pdf)
+for validation results, timings and the source revision used to obtain them.
 
 ## Conventions
 
@@ -13,19 +12,23 @@ its measurements were taken at.
 - Effects act on standardized genotypes (each column centred, unit SD), so
   the genetic variance of `beta` under LD `R` is $\beta^\top R \beta$.
 - LD is a list of dense `(R, ix)` blocks that tile `0..m-1` exactly once,
-  in any order. Blocks are consumed in list order, one RNG draw per block.
-- `seed` is an integer, `None`, or a `numpy.random.Generator`; a Generator
-  continues its stream, so composed simulations stay reproducible. Two
-  coalescent functions take integer seeds only, because the seed is the
-  genealogy's identity: `simulate_by_mutation_rate` (`[1, 2**31)`, the range
-  both backends honour) and `simulate_genome` (`[0, 2**31)`).
-  `simulate_coalescent` and `simulate_split_coalescent` draw replicate seeds
-  from a NumPy generator and accept any NumPy seed.
-- In the summary-statistic layer (and `simulate_meta_sumstats`) an omitted
-  `seed` is a fixed `SeedSequence` stream of each function's own, under a
-  private 128-bit root that no ordinary seed or spawned child reaches, so
-  default calls are reproducible and mutually independent. One integer passed to two functions restarts the same
-  stream; see "Seeds and composition" below.
+  in any order. Simulators consume blocks in list order. Paired GWAS draws
+  two innovation vectors per block, and chunked reference panels draw one
+  batch of innovations per chunk.
+- `simulate_by_mutation_rate` accepts integer seeds in `[1, 2**31)`.
+  `simulate_genome` accepts nonnegative integers satisfying
+  `(seed + 1) * n_chromosomes <= 2**31 - 1`. Both accept `None` for fresh
+  entropy. `simulate_coalescent` and `simulate_split_coalescent` draw replicate
+  seeds from NumPy and also accept a Generator or SeedSequence.
+- In the summary-statistic layer, including `simulate_meta_sumstats`,
+  omission selects a reproducible stream keyed to the function, and
+  explicit `None` uses fresh entropy. The keyed streams share a private
+  128-bit root to avoid accidental reuse with common user-selected seeds.
+  See "Seeds and composition" below.
+- Omitted seeds for independent and structured genotypes, AR(1) and
+  founder blocks, block sizes, drift, discrete populations, admixture
+  mosaics and HAPNEST likewise use function-specific streams. Pedigree
+  defaults use fresh entropy.
 
 ## Genotype models
 
@@ -46,10 +49,13 @@ haplotypes $z \sim N(0, C)$ with $C_{ij} = \rho^{|i-j|}$. A haplotype
 carries the allele where $z_j > \Phi^{-1}(1 - f_j)$; the dosage is the sum
 of the two haplotypes. `method="cholesky"` draws $z = L\varepsilon$ with
 $LL^\top = C + 10^{-8} I$ (the family's historical stream). `method="scan"`
-uses the $O(nk)$ recursion
+uses $O(nk)$ work and workspace with the recursion
 $z_j = \rho z_{j-1} + \sqrt{1-\rho^2}\,\varepsilon_j$. Both consume the same
-normals, two $(n, k)$ draws per block. LD is smooth within a block and
-zero between blocks. `realistic_block_sizes` draws log-normal block lengths
+normals, two $(n, k)$ draws per block. The default Cholesky method takes
+$O(k^3+nk^2)$ work and $O(k^2+nk)$ workspace beyond the output. Latent
+correlations decay geometrically with marker-index distance, while hard-call
+correlations also depend on allele frequencies. Population LD is zero
+between blocks. `realistic_block_sizes` draws log-normal block lengths
 with coefficient of variation `cv`, repaired to sum exactly to $m$.
 Extreme finite `cv` uses scaled log-weights to avoid overflow; ordinary draws
 retain their historical RNG and rounding protocol.
@@ -81,8 +87,11 @@ is Gamma(shape=2, scale=Ne/reference diploids), its length is exponential with
 rate `2 * age * rho` per cM, and only donor alleles older than the segment are
 copied. Chromosome starts reset the process; numeric labels must be finite.
 NumPy and optional Numba consume the same Generator draws in the same order,
-independent of sample batch size. Storage is bounded by the sample batch,
-with disk-backed reference and output supported. Donor populations are discrete.
+independent of sample batch size. Copying and output take $O(nm)$ work,
+plus a binary map search per segment and a reference-validation pass.
+The iterator holds the reference, labels and one sample batch.
+`simulate_hapnest` also needs storage for the complete output in RAM or
+in a disk-backed array. Donor populations are discrete.
 
 ## Several populations and admixture (`phensim.ancestry`)
 
@@ -105,10 +114,13 @@ with a junction. At a junction the tract's ancestry is redrawn from
 $\alpha$ (it may repeat). Inside a tract of ancestry $k$ the latent
 haplotype follows the AR(1) scan $z_j = \rho_k z_{j-1} +
 \sqrt{1-\rho_k^2}\,\varepsilon_j$, restarted at junctions and block edges,
-and carries the allele where $z_j > \Phi^{-1}(1 - f_{kj})$. A junction
-starts a new founder haplotype, so LD across it is zero; ancestry shared
-along a tract gives admixture LD. Between variants with frequency
-difference $\delta_j$ and one-SNP blocks, the haplotype correlation is
+and carries the allele where $z_j > \Phi^{-1}(1 - f_{kj})$. Block edges
+reset the conditional AR(1) LD. Local ancestry persists across block
+edges until a junction, so admixture LD can extend across blocks. For
+two source populations, a common ancestry proportion $\alpha$,
+one-SNP blocks and within-chromosome distance $d$ cM, the haplotype
+correlation between variants with source-frequency differences $\delta_i$
+and $\delta_j$ is
 $\delta_i \delta_j\,\alpha(1-\alpha)\,e^{-Td/100} / \sqrt{\bar p_i \bar q_i
 \bar p_j \bar q_j}$, which the tests check. Per block the stream draws
 junction uniforms, ancestry uniforms and normals, each `(2n, k)`.
@@ -125,20 +137,23 @@ ancestry of an admixed haplotype at a site is that ancestor's population
 **A genome of independent chromosomes.** `simulate_genome` concatenates
 $n_c$ segments of `simulate_by_mutation_rate`, chromosome $c$ (from 1)
 seeded with $\text{seed} \cdot n_c + c$ -- bipred's `_block_genome` scheme,
-which this reproduces bit for bit at its constants (`seq_len` $= 0.6$ Mb,
+which this reproduces bit for bit with its backend and draw protocol and
+its constants (`seq_len` $= 0.6$ Mb,
 `mut_rate` $= 3\times10^{-8}$, `min_maf` $= 0.02$, one block per
 chromosome). Recombination never links the segments, so the realized
 cross-chromosome $r^2$ is pure sampling noise; the tests check it sits at
 $1/(n-1)$ while adjacent within-chromosome pairs share genealogical LD.
 $m$ is split as evenly as possible; each segment is redrawn with the
 mutation rate raised $1.6\times$ (at most four draws, one genealogy) until
-it covers its share, and extra columns are dropped.
+it covers its share, and extra columns are dropped. An explicit `seq_len`
+is shared across chromosomes. With `None`, chromosome length starts at
+$\max(1, m_c/1200)$ Mb for that chromosome's SNP target $m_c$.
 
 **Meta-analysis summary statistics.** `simulate_meta_sumstats` draws
 population $k$'s GWAS as `simulate_sumstats` under that population's own
 LD and sample size, streaming one generator through the populations in
 order, with independent sampling noise. The meta-analysis is the
-inverse-variance weighted combination; on the standardized oracle scale
+inverse-variance weighted combination. With default factors and zero jitter
 $\mathrm{se}_k^2 = 1/n_k$ exactly, so the weights $w_k = n_k/\sum_j n_j$
 collapse inverse-variance, fixed-effect sample-size and beta-based
 weighting into the same estimator, whose variance under zero effects is
@@ -146,7 +161,9 @@ $\sum_k w_k^2/n_k = 1/\sum_k n_k$ (checked by the tests). A supplied noise
 factor $F$ changes marker $j$'s sampling variance to $q_j/n_j$, with
 $q_j = (FF^\top)_{jj}$, and the weights to
 $(n_k/q_k)/\sum_i (n_i/q_i)$; a zero row of $F$ is rejected. A common
-`jitter` scales all variances alike and leaves the weights unchanged. When
+`jitter` multiplies all variances, including the null meta-analysis
+variance, by $1+\text{jitter}$ and leaves the weights unchanged.
+Set jitter to zero when supplying a factor for any population. When
 the populations' marginal effects differ, the combination estimates their
 weighted average.
 
@@ -186,7 +203,7 @@ The ancestry seed is the caller's; the mutation seed is derived from it
 (`phensim.genotypes._mutation_seed`, a `SeedSequence` hash into
 $[1, 2^{31})$), so the genealogy is the same at every mutation rate while
 mutation placement stays independent of the coalescent times. Reusing the
-ancestry seed for the mutations, as releases through 1.0.3 did, inflated site
+ancestry seed for the mutations, as PyPI 1.0.1 did, inflated site
 counts on short nonrecombining segments.
 
 ## Kinship
@@ -196,9 +213,10 @@ giving missing calls zero weight, forms $ZZ^\top/m$, and applies EMMAX
 scaling: subtract the mean off-diagonal, then divide by the mean diagonal.
 Columns whose called values have an exactly zero range contribute zero, including
 fractional constants with centering roundoff; small real variation is retained.
-`loco_kinships` subtracts each chromosome's Gram from the full Gram, with
-the same global standardization, so the leave-one-chromosome-out matrix is
-exact up to floating-point arithmetic. `windowed_kinships` splits the Gram
+`loco_kinships` subtracts each chromosome's raw Gram $Z_c Z_c^\top$ from
+$ZZ^\top$, divides by the remaining SNP count, then applies EMMAX
+scaling if requested. This uses the same standardization and is exact up
+to floating-point arithmetic. `windowed_kinships` splits the Gram
 the same way into a window and its complement. A complement with no varying
 called columns returns exact zero with `scale=False` and raises with scaling;
 subtraction roundoff must not supply a diagonal scale.
@@ -280,7 +298,9 @@ these Gaussian backgrounds; their sample variances fluctuate. This targets the
 total genetic correlation $r_g$ and is exact at $r_g = \pm 1$.
 
 **Ascertainment.** `ascertain_case_control` samples exact case and control
-counts without replacement. `h2_liability` applies Lee et al. (2011),
+counts without replacement and returns `index` and `case_control`.
+When given a trait dictionary, it also returns the sampled `liability`.
+`h2_liability` applies Lee et al. (2011),
 $h^2_l = h^2_o K^2(1-K)^2 / (z^2 P(1-P))$, where $z = \phi(\Phi^{-1}(1-K))$
 and $P$ is the study case fraction. `n_eff_case_control` is
 $4/(1/N_{\mathrm{case}} + 1/N_{\mathrm{control}})$.
@@ -288,33 +308,36 @@ $4/(1/N_{\mathrm{case}} + 1/N_{\mathrm{control}})$.
 ## Summary statistics (the RSS layer)
 
 **Model.** Marginal standardized effects are drawn from
-$\hat\beta = R\beta + \varepsilon$, with $\varepsilon \sim N(0, R/n)$. With
-per-variant $N$ the noise covariance is $DRD$, where $D_{jj} = n_j^{-1/2}$.
-The draw is $\varepsilon = F z / \sqrt{n}$, one $z \sim N(0, I_r)$ per block,
+$\hat\beta = R\beta + \varepsilon$. The draw is $\varepsilon = DFz$,
+where $D_{jj}= n_j^{-1/2}$ and $z \sim N(0,I_r)$ is drawn once per block,
 using one of three noise factors $F$:
 - by default, the exact factor of $R$: Cholesky, or $V\Lambda^{1/2}$ when
   $R$ is singular (no diagonal noise is added);
-- with `jitter`, the Cholesky factor of $R + \epsilon I$;
-- with `factors`, a factor you supply, so $R$ itself need not be PSD.
+- with nonzero `jitter`, a Cholesky factor of $R + \epsilon I$;
+- with `factors`, a factor you supply, which permits indefinite $R$.
 
-The signal always uses $R$.
+The signal always uses $R$. By default the noise covariance is $DRD$,
+or $R/n$ for scalar $n$. Nonzero jitter and supplied factors are mutually
+exclusive.
 
 **Two GWAS.** `simulate_sumstats_pair` draws $z_a$ and then $z_b$ in each
 block, setting $\varepsilon_b = F(\rho z_a + \sqrt{1-\rho^2} z_b)/\sqrt{n_b}$.
-The cross-covariance is $\rho R / \sqrt{n_a n_b}$, or $\rho FF^\top/\sqrt{n_a n_b}$
-with supplied factors. $\rho$ is the sampling-noise correlation, not the
-fraction of overlapping participants.
+The cross-covariance is $\rho D_a FF^\top D_b$, where
+$D_{a,jj}=n_{a,j}^{-1/2}$ and $D_{b,jj}=n_{b,j}^{-1/2}$. For scalar sample
+sizes this is $\rho FF^\top/\sqrt{n_a n_b}$, with $FF^\top=R$ by default
+and $FF^\top=R+\epsilon I$ with jitter. $\rho$ is the sampling-noise correlation.
 
 **Seeds and composition.** The conditional law $\hat\beta \mid \beta$
 requires noise independent of the effects. Each function here draws from
-its own default stream when `seed` is omitted. The same integer passed to
-`simulate_effects` and `simulate_sumstats` restarts one stream: dense
+its own default stream when `seed` is omitted. The same integer or
+`SeedSequence` passed to `simulate_effects` and `simulate_sumstats`
+restarts one stream. Dense
 effects under identity LD then equal $\sqrt{h^2}\,z/\lVert z\rVert$ and
 the noise $z/\sqrt n$, the same vector $z$. The marginal signal is inflated
 and a score built from the GWAS effects reaches the genetic $R^2$
-ceiling. Through 1.0.3 every omitted seed was 0, so composing default calls
-did exactly this. Pass one `Generator` through both calls, or distinct
-integers.
+ceiling in this design. In PyPI 1.0.1 both omissions default to 0.
+Pass one advancing `Generator` through both calls, distinct integers, or
+two distinct children from `np.random.SeedSequence(1).spawn(2)`.
 
 **Effects.** `simulate_effects` draws a shape (`sparse`, `polygenic`,
 `equal` or `maf`) and rescales it so that $\beta^\top R \beta = h^2$
@@ -343,7 +366,8 @@ $(1-s)X^\top X/n_{\mathrm{ref}} + sI$. The diagonal is 1 to roundoff. A
 supplied factor with a zero row, which would leave a variant without panel
 variance, is rejected.
 `chunk_size` accumulates the same draws in row chunks with a Chan
-one-pass update, bounding memory at $O(\text{chunk} \cdot k + k^2)$.
+one-pass update. For a $k\times r$ factor, workspace beyond the factor
+is $O(\text{chunk}(k+r)+k^2)$.
 
 **Gaussian individuals.** `simulate_gaussian_individuals` draws each block as
 independent standard-normal rows multiplied by the transpose of its covariance
@@ -353,10 +377,15 @@ Raw blocks are validated and factored one at a time; prepared blocks reuse
 their stored factors and produce identical seeded draws. The output costs
 O(nm) storage, with only the current block's factor and innovations transient.
 
-**Validation.** `prepare_blocks` validates and factors the blocks once,
-storing read-only copies. Every consumer otherwise validates on each call,
-in tiles of 256 rows. The checks are coverage, finiteness, symmetry, range
-$[-1, 1]$, unit diagonal and PSD. Tolerances follow the input's precision:
+**Validation.** `prepare_blocks` validates and factors each block once,
+storing read-only copies and factors for default draws. Since version 1.1.0,
+`prepare_blocks(blocks, jitter=value)` also stores the jittered factors
+for draws that explicitly request the same `jitter=value`. Raw blocks are
+checked on each call for coverage, finiteness, symmetry, range $[-1,1]$ and
+unit diagonal. The entrywise checks use row tiles. PSD validation factors
+the whole block when a factor must be derived from $R$. Nonzero jitter
+requires $R+\epsilon I$ to be positive definite, and a supplied factor
+bypasses the PSD check on raw $R$. Tolerances follow the input's precision:
 
 Table 1. LD validation tolerances.
 
@@ -373,7 +402,11 @@ Pearson correlation, the outputs are `beta` $= r$,
 `se` $= \sqrt{(1-r^2)/(n_{\mathrm{called}}-2)}$, and `z` $= r/\mathrm{se}$
 (the OLS $t$ statistic). `p` is $\mathrm{erfc}(|z|/\sqrt{2})$. Variants
 with fewer than 3 calls, or with constant called genotypes or phenotypes
-(tested exactly), return NaN.
+(tested exactly), return NaN. The scan requires at least three samples and
+a finite, nonconstant phenotype across the full sample. To calculate an
+exact two-sided Student $t$ tail, use $n_{\mathrm{called}}-2$ degrees of
+freedom from the call count. A valid perfect fit has `se=0`, signed infinite
+`z` and `p=0`.
 
 ## Pedigrees
 
@@ -406,8 +439,8 @@ allele 1, 10 for heterozygous, 11 for homozygous allele 2 and 01 for
 missing, packed little-endian four samples per byte with zero-padded final
 bytes. The BIM alleles are `A G`, and the dosage counts `G`. Variant IDs are
 `sim_<chr>_<pos>`; the second and later variants at the same chromosome and
-position get `_2`, `_3`, ... appended, so IDs are unique. Every check runs
-before any file is opened.
+position get `_2`, `_3`, ... appended, so IDs are unique. The FAM file uses
+family ID 0, unknown sex (0) and missing phenotype (-9).
 PLINK 1.9 [`--score`](https://www.cog-genomics.org/plink/1.9/score) counts the
 allele named in its score file, so use G for these dosages. `--recode A`
 counts A1, which may change when PLINK loads the data. To reproduce G
@@ -439,8 +472,8 @@ Table 2. Main regression suites and the behavior they pin.
   `simulate_split_coalescent` adds one simultaneous split and an optional
   admixture pulse through msprime, with equal population sizes; use msprime
   directly for other demography, migration or selection.
-- Admixture mosaics use the AR(1) model inside tracts, so their LD stops at
-  block edges like the source populations'.
+- Admixture mosaics reset conditional AR(1) LD at block edges. Shared
+  ancestry tracts can carry admixture LD across those edges.
 - AR(1) and haplotype-block LD stop at block edges. Only the coalescent
   produces LD that decays with physical distance.
 - Binary prevalence is exact only for a Gaussian liability. Sparse or
@@ -451,9 +484,10 @@ Table 2. Main regression suites and the behavior they pin.
   independent noise; it does not model cross-population effect
   heterogeneity (the caller supplies the per-population `betas`) nor
   random-effects meta-analysis.
-- The independent-chromosome genome gives each chromosome the same
-  `seq_len`, `Ne` and rates; chromosome lengths differ only in SNP count.
-  It returns chromosome labels, not base-pair positions.
+- The independent-chromosome genome starts chromosomes at the same `Ne`
+  and rates. It shares an explicit `seq_len`, or sizes each chromosome
+  from its SNP target when `seq_len=None`. It returns chromosome labels
+  and SNP indices.
 - No age-of-onset or follow-up models yet. Those still live in ltpred
   (`simulate_followup_records`) and aadgen.
 

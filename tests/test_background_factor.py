@@ -233,3 +233,19 @@ def test_positive_qtl_requires_a_causal_variant():
         assert tr["causal"].size == 0
     with pytest.raises(ValueError, match="causal variant"):
         phensim.simulate_correlated_traits(G, n_causal=0)
+
+
+@pytest.mark.parametrize("block", [None, 7])
+@pytest.mark.parametrize("architecture,variance", [("mixed", .3), ("infinitesimal", .6)])
+def test_trait_background_variance_from_innovations(block, architecture, variance):
+    # For complete polymorphic markers the standardized matrix has squared
+    # norm nm. EMMAX scales its centred part to trace n-1 and adds J/n.
+    n, m = 137, 93
+    G = np.random.default_rng(42).binomial(2, .4, (n, m))
+    z = (G - G.mean(0)) / G.std(0)
+    rng = np.random.default_rng(86)
+    u = np.sqrt((n - 1) / (n * m)) * (z @ rng.standard_normal(m))
+    u += rng.standard_normal() / np.sqrt(n)
+    trait = phensim.simulate_trait(G, h2=.6, architecture=architecture, seed=86,
+                                   genotype_block_size=block)
+    np.testing.assert_allclose(trait["u"], np.sqrt(variance) * u, atol=1e-13)

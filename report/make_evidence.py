@@ -3,7 +3,7 @@
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
         VECLIB_MAXIMUM_THREADS=1 python report/make_evidence.py
 
-Writes report/evidence.json, report/tables/*.tex and report/figures/*.pdf.
+Writes report/evidence.json, report/tables/*.tex and report/figures/.
 Every draw is seeded; timings are wall-clock medians on the recording
 machine and indicative only (the load average and the thread variables are
 recorded with them). VECLIB_MAXIMUM_THREADS pins Apple Accelerate, which
@@ -23,6 +23,7 @@ import numpy as np
 
 import phensim
 from phensim._coalescent import simulate_dosages
+from phensim.genotypes import _mutation_seed
 
 HERE = Path(__file__).resolve().parent
 TABLES, FIGURES = HERE / "tables", HERE / "figures"
@@ -48,6 +49,25 @@ def _timed(fn, reps=3):
         fn()
         times.append(time.perf_counter() - t0)
     return float(np.median(times))
+
+
+def _figure(width, height, **kwargs):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({
+        "font.family": "sans-serif", "font.sans-serif": ["Arial", "Liberation Sans", "DejaVu Sans"],
+        "font.size": 7, "xtick.labelsize": 6, "ytick.labelsize": 6,
+        "axes.linewidth": 0.5, "axes.spines.top": False, "axes.spines.right": False,
+        "xtick.major.width": 0.5, "ytick.major.width": 0.5, "pdf.fonttype": 42,
+    })
+    fig, axes = plt.subplots(figsize=(width / 25.4, height / 25.4), layout="constrained", **kwargs)
+    return plt, fig, axes
+
+
+def _save_figure(plt, fig, name):
+    fig.savefig(FIGURES / f"{name}.pdf", dpi=600, metadata={"CreationDate": None, "ModDate": None})
+    plt.close(fig)
 
 
 # --------------------------------------------------------------------------- #
@@ -114,6 +134,8 @@ def _ar1(k, rho):
 
 
 def sumstats_targets():
+    from scipy.stats import norm, t
+
     rows, ev = [], {}
     k = 100
     blocks = [(_ar1(k, 0.9), np.arange(k)), (_ar1(k, 0.6), np.arange(k, 2 * k))]
@@ -171,6 +193,11 @@ def sumstats_targets():
     ev["gwas_lambda_gc"] = dict(mean=np.mean(lams), sd=np.std(lams), mean_z2=np.mean(z2))
     rows.append(["\\texttt{gwas\\_scan}: $\\lambda_{\\mathrm{GC}}$, 40 null traits, 5\\% missing calls", "1",
                  _fmt(np.mean(lams), np.std(lams))])
+    alpha = 5e-8
+    called = np.array([200, 1000])
+    rejection = 2 * t.sf(norm.isf(alpha / 2), df=called - 2)
+    ev["gwas_normal_tail"] = dict(nominal_alpha=alpha, n_called=called.tolist(),
+                                  rejection_probability=rejection.tolist())
     _write_table("sumstats", ["Check", "Expected", "Realized"], rows, "lll")
     EVIDENCE["sumstats"] = ev
 
@@ -220,7 +247,9 @@ def coalescent_comparison():
         res["numba"].append(_summaries(G, pos, bins))
         ts = msprime.sim_ancestry(n, ploidy=2, population_size=10_000, sequence_length=L,
                                   recombination_rate=1e-8, discrete_genome=False, random_seed=s)
-        ts = msprime.sim_mutations(ts, rate=1e-8, discrete_genome=False, random_seed=s + 10_000,
+        # Match the public backend's mutation-seed derivation. Use msprime
+        # directly for the unfiltered positions and all segregating sites.
+        ts = msprime.sim_mutations(ts, rate=1e-8, discrete_genome=False, random_seed=_mutation_seed(s),
                                    model=msprime.BinaryMutationModel())
         H = ts.genotype_matrix()
         res["msprime"].append(_summaries((H[:, ::2] + H[:, 1::2]).T, ts.tables.sites.position, bins))
@@ -236,7 +265,7 @@ def coalescent_comparison():
                         r2=np.nanmean([r["r2"] for r in res[name]], axis=0).tolist(),
                         r2_se=(np.nanstd([r["r2"] for r in res[name]], axis=0, ddof=1)
                                / np.sqrt(seeds)).tolist())
-        label = "built-in (Numba)" if name == "numba" else "msprime 1.4"
+        label = "built-in (Numba)" if name == "numba" else "msprime"
         rows.append([label, f"{S.mean():.0f} ({S.std(ddof=1) / np.sqrt(seeds):.0f})",
                      f"{P.mean():.0f} ({P.std(ddof=1) / np.sqrt(seeds):.0f})"])
     rows.append(["neutral expectation", f"{theta * a_n:.0f}", f"{theta:.0f}"])
@@ -246,53 +275,61 @@ def coalescent_comparison():
     se = np.hypot(ev["numba"]["r2_se"], ev["msprime"]["r2_se"])
     ev["r2_max_abs_z"] = float(np.max(np.abs(diff) / se))
     ev["bins"] = bins.tolist()
+    mid = np.sqrt(np.maximum(bins[:-1], 500) * bins[1:]) / 1000
+    ev["distance_kb"] = mid.tolist()
+    ev["interval_se_multiplier"] = 1.96
     ev["design"] = dict(n=n, L=L, seeds=seeds, Ne=10_000, recomb_rate=1e-8, mut_rate=1e-8)
+    ev["design"]["msprime_mutation_seeding"] = "phensim.genotypes._mutation_seed"
     EVIDENCE["coalescent"] = ev
 
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    mid = np.sqrt(np.maximum(bins[:-1], 500) * bins[1:]) / 1000
-    fig, ax = plt.subplots(figsize=(4.6, 3.0))
-    for name, style in (("numba", dict(marker="o", color="#1f5f99")),
-                        ("msprime", dict(marker="s", color="#c2571a", linestyle="--"))):
-        ax.errorbar(mid, ev[name]["r2"], yerr=1.96 * np.asarray(ev[name]["r2_se"]), capsize=2,
-                    label="built-in" if name == "numba" else "msprime", **style)
+    plt, fig, ax = _figure(89, 58)
+    for name, label, style in (
+        ("numba", "Built-in", dict(marker="o", color="#0072B2")),
+        ("msprime", "msprime", dict(marker="s", color="#D55E00", linestyle="--", mfc="white")),
+    ):
+        ax.errorbar(mid, ev[name]["r2"], yerr=ev["interval_se_multiplier"] * np.asarray(ev[name]["r2_se"]),
+                    capsize=1.5, capthick=0.5, markersize=3, linewidth=0.8, elinewidth=0.5,
+                    markeredgewidth=0.5, label=label, **style)
     ax.set_xscale("log")
-    ax.set_xlabel("physical distance (kb)")
-    ax.set_ylabel(r"mean $r^2$ (common SNPs)")
+    ax.set_xlabel("Physical distance (kb, log scale)")
+    ax.set_ylabel("Mean r² (common SNPs)")
     ax.legend(frameon=False)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(FIGURES / "ld_decay.pdf")
-    plt.close(fig)
+    _save_figure(plt, fig, "ld_decay")
 
 
 # --------------------------------------------------------------------------- #
 # 5. LD structure of the genotype models (figure)
 # --------------------------------------------------------------------------- #
 def ld_structure_figure():
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
     n, k = 1000, 120
     panels = {
-        "AR(1) blocks, $\\rho=0.9$": phensim.simulate_ar1_blocks(n, [60, 60], maf=0.3, rho=0.9, seed=1)[0],
-        "founder haplotype blocks": phensim.simulate_haplotype_blocks(n, k, block_size=60, seed=2),
-        "coalescent (built-in)": phensim.simulate_coalescent(n, k, 60, seed=3, backend="numba")[0],
+        "AR(1) blocks": phensim.simulate_ar1_blocks(n, [60, 60], maf=0.3, rho=0.9, seed=1)[0],
+        "Founder blocks": phensim.simulate_haplotype_blocks(n, k, block_size=60, seed=2),
+        "Coalescent": phensim.simulate_coalescent(n, k, 60, seed=3, backend="numba")[0],
     }
-    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.6))
-    for ax, (title, G) in zip(axes, panels.items()):
+    plt, fig, axes = _figure(136, 49, ncols=3, sharex=True, sharey=True)
+    arrays = {}
+    for letter, ax, (title, G) in zip("abc", axes, panels.items()):
         X = G.astype(float)
         sd = X.std(0)
         X = (X - X.mean(0)) / np.where(sd > 0, sd, 1)
-        im = ax.imshow((X.T @ X / n) ** 2, vmin=0, vmax=1, cmap="viridis")
-        ax.set_title(title, fontsize=8)
+        arrays[letter] = (X.T @ X / n) ** 2
+        im = ax.pcolormesh(arrays[letter], vmin=0, vmax=1, cmap="Blues", rasterized=True)
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=7)
         ax.set_xticks([])
         ax.set_yticks([])
-    fig.colorbar(im, ax=axes, shrink=0.8, label="$r^2$")
-    fig.savefig(FIGURES / "ld_structure.pdf", bbox_inches="tight")
-    plt.close(fig)
+        ax.set_axis_off()
+    axes[0].invert_yaxis()
+    fig.colorbar(im, ax=axes, shrink=0.8, label="r²", ticks=(0, 0.5, 1))
+    fig.canvas.draw()
+    label_y = max(ax.get_position().y1 for ax in axes) + 0.03
+    for letter, ax in zip("abc", axes):
+        fig.text(ax.get_position().x0, label_y, letter, fontsize=8, fontweight="bold")
+    np.savez_compressed(FIGURES / "ld_structure.npz", **arrays)
+    EVIDENCE["ld_structure"] = dict(n=n, variants=k, panels=dict(zip("abc", panels)),
+                                    seeds=[1, 2, 3], source_data="figures/ld_structure.npz")
+    _save_figure(plt, fig, "ld_structure")
 
 
 # --------------------------------------------------------------------------- #
@@ -358,6 +395,14 @@ def write_macros(ev):
     free = next(v for k, v in tm.items() if "omitted" in k)
     dense = next(v for k, v in tm.items() if "supplied" in k)
     macros["PhTraitSpeedup"] = f"{dense / free:.0f}"
+    tail = ss["gwas_normal_tail"]
+    for key, value in zip(("PhTailNominal", "PhTailShort", "PhTailLong"),
+                          [tail["nominal_alpha"], *tail["rejection_probability"]]):
+        base, exp = f"{value:.2g}", int(np.floor(np.log10(value)))
+        macros[key] = rf"{float(base) / 10**exp:g}\times 10^{{{exp}}}"
+    n_short, n_long = tail["n_called"]
+    macros["PhTailNShort"] = f"{n_short:,}".replace(",", "{,}")
+    macros["PhTailNLong"] = f"{n_long:,}".replace(",", "{,}")
     lines = [f"\\newcommand{{\\{k}}}{{{v}}}" for k, v in macros.items()]
     (TABLES / "macros.tex").write_text("\n".join(lines) + "\n")
 
@@ -366,8 +411,7 @@ def main():
     TABLES.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
     t0 = time.time()
-    G = phensim.simulate_coalescent(1500, 3000, 150, seed=11, backend="numba")[0]
-    phenotype_targets(G)
+    phenotype_targets(phensim.simulate_coalescent(1500, 3000, 150, seed=11, backend="numba")[0])
     sumstats_targets()
     pedigree_check()
     coalescent_comparison()
@@ -380,9 +424,12 @@ def main():
                                 capture_output=True, text=True).stdout.strip())
     import msprime
     import numba
+    import matplotlib
+    import scipy
     EVIDENCE["provenance"] = dict(
         phensim=phensim.__version__, revision=rev, phensim_dirty=dirty, numpy=np.__version__,
         numba=numba.__version__, msprime=msprime.__version__, python=platform.python_version(),
+        matplotlib=matplotlib.__version__, scipy=scipy.__version__,
         machine=f"{platform.system()} {platform.machine()}",
         load_average=os.getloadavg()[0], seconds=round(time.time() - t0, 1),
         thread_env={k: os.environ.get(k) for k in (

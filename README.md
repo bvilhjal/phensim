@@ -12,8 +12,18 @@ its benchmark data from phensim.
 
 ## Install
 
+Install from the checkout whose examples you are reading. The
+[1.0.1 release](https://pypi.org/project/phensim/1.0.1/) can reuse the
+simulated effects’ random draws for GWAS noise when both seeds are omitted.
+[Commit 6519fefb](https://github.com/bvilhjal/phensim/commit/6519fefb3a1cd0b95e7018789b3863d79dab3af3)
+separated those streams. Version 1.1.0 also assigns distinct default streams
+to nine genotype and ancestry functions. Pass `seed=0` to those functions
+to replay their old defaults. For independent replicates, pass an advancing
+NumPy Generator. See the [seed conventions](docs/guide.md#reproducibility).
+
 ```sh
-pip install "phensim[fast,msprime]"
+# From the root of this checkout
+python -m pip install -e ".[fast,msprime,test,lint]"
 ```
 
 The `fast` extra adds Numba, which compiles the built-in coalescent, the
@@ -21,13 +31,6 @@ HAPNEST copier and the GWAS p values. The `msprime` extra adds msprime as a seco
 backend; `simulate_split_coalescent` requires it. Without either extra,
 everything else still runs, and the built-in coalescent runs as pure Python.
 phensim needs Python 3.9 or later and NumPy 1.20 or later.
-
-To work from a checkout or from GitHub instead:
-
-```sh
-pip install -e ".[fast,msprime,test,lint]"                           # from the repo root
-pip install "phensim @ git+https://github.com/bvilhjal/phensim.git"
-```
 
 ## A first simulation
 
@@ -49,7 +52,8 @@ beta = phensim.simulate_effects(ld, h2=0.3, n_causal=100, seed=3)
 bhat = phensim.simulate_sumstats(beta, ld, n=100_000, seed=4)
 ```
 
-The example takes a few seconds and shows the two routes to GWAS results.
+The first call can spend time compiling Numba kernels. The example shows
+the two routes to GWAS results.
 The first is an individual-level study: a trait is simulated on the
 genotypes, and `gwas_scan` runs the marginal regressions. The second skips
 the individuals altogether. `simulate_sumstats` draws the marginal effects
@@ -97,15 +101,19 @@ one of them.
 - The trait `y` is standardized, while `liability = u + q + e` keeps its raw
   scale: `u` is the polygenic background, `q` the QTL component and `e` the
   residual.
-- Every simulator takes `seed`: an integer, `None`, or a
-  `numpy.random.Generator`, whose stream then continues across calls. Give
-  composed calls distinct integers or one Generator: the same integer for
-  `simulate_effects` and `simulate_sumstats` reuses one random vector.
+- To compose simulations, use distinct integer seeds, distinct spawned
+  `SeedSequence` children, or one advancing `numpy.random.Generator`.
+  Reusing an integer or `SeedSequence` restarts its stream. In the
+  summary-statistic layer, omission selects a reproducible stream keyed to
+  the function, while explicit `None` uses fresh entropy.
+- For `simulate_by_mutation_rate` and `simulate_genome`, use an integer
+  within the [coalescent seed limits](docs/technical.md#conventions), or
+  `None` for fresh entropy.
 
 ## Documentation
 
 - [docs/guide.md](docs/guide.md): how to choose a model, with an example
-  for each task.
+  for each task, including [case–control GWAS in phensim and PLINK](docs/guide.md#scanning-an-ascertained-cohort).
 - [docs/technical.md](docs/technical.md): the models, algorithms, draw
   orders and validation tolerances.
 - [docs/hapnest.md](docs/hapnest.md): large reference-based cohorts and how
@@ -114,8 +122,8 @@ one of them.
   report, which measures targets against realized values, compares the
   built-in coalescent with msprime, checks null calibration and gives
   indicative costs, all at the version it names. To rebuild it from the repo
-  root, run `python report/make_evidence.py` (this replaces the saved
-  evidence) and then `tectonic report/phensim_report.tex`.
+  root, run `(cd report && tectonic phensim_report.tex)`. The report gives the
+  dependencies and command for regenerating its saved evidence.
 
 ## Testing
 
@@ -145,7 +153,8 @@ and the git revision with any results. Version 1.0 replaced the 2019 snippet
 repository (preserved under the `v0.1-legacy` tag), and its corrections to
 the coalescent changed the seeded draws, so results from the legacy code
 are not evidence about the current simulator. Bit parity with the sibling
-packages' historical benchmark draws is pinned in
+packages' historical benchmark draws, with matching backend draw
+protocols, is pinned in
 `tests/test_family_parity.py`.
 
 ## Citation
@@ -160,7 +169,7 @@ you used:
                   simulation for statistical genetics},
   author       = {{The phensim authors}},
   year         = {2026},
-  howpublished = {Version 1.0.3 technical report and source code},
+  howpublished = {Version 1.1.0 technical report and source code},
   url          = {https://github.com/bvilhjal/phensim}
 }
 ```

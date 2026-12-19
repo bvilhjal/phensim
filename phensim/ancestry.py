@@ -16,7 +16,7 @@ benchmark cache tags; new siblings code must not retire them.
 """
 from __future__ import annotations
 
-from typing import Optional, Sequence, Union
+from typing import Iterable, Optional, Sequence, Union
 
 import numpy as np
 
@@ -24,14 +24,15 @@ from phensim._common import norm_isf
 # Sibling caches hash genotypes.py, so this module only reads from it.
 from phensim.genotypes import (
     _ar1_innovation_sd,
+    _coalescent_dosages,
     _coalescent_params,
     _drift_freqs,
     _finite_scalar,
+    _genotype_stream,
     _mutation_seed,
     _positive_int,
     resolve_backend,
     simulate_ar1_blocks,
-    simulate_by_mutation_rate,
 )
 from phensim.sumstats import (
     Seed,
@@ -98,7 +99,7 @@ def drift_frequencies(
     ancestral=None,
     model: str = "balding-nichols",
     min_freq: float = 0.01,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _genotype_stream(6),
 ) -> np.ndarray:
     """Per-population allele frequencies drifted from one ancestral spectrum.
 
@@ -138,7 +139,7 @@ def simulate_populations(
     rho=0.9,
     method: str = "scan",
     phased: bool = False,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _genotype_stream(7),
 ):
     """Discrete populations with exact sizes and their own LD.
 
@@ -209,7 +210,7 @@ def simulate_admixed(
     chromosome=None,
     rho=0.9,
     phased: bool = False,
-    seed: Union[int, np.random.Generator, None] = 0,
+    seed: Seed = _genotype_stream(8),
 ):
     """Admixed genotypes with local-ancestry truth.
 
@@ -274,18 +275,30 @@ def simulate_admixed(
     for size in sizes:
         size = int(size)
         jump = rng.random((h, size)) < p_junction[col:col + size]
-        pick = (rng.random((h, size))[:, :, None] >= cuts[:, None, :]).sum(axis=2)
+        # Keep the full random stream, but only choose at junctions.
+        u = rng.random((h, size))
         eps = rng.standard_normal((h, size))
         z = eps[:, 0].copy()  # the latent chain restarts at each block edge
         for j in range(size):
-            current = np.where(jump[:, j], pick[:, j], current)
+            if k == 2:
+                np.greater_equal(u[:, j], cuts[:, 0], out=current, where=jump[:, j])
+            elif k > 2:
+                if p_junction[col + j] >= .25:
+                    # Dense gaps and chromosome starts need no row gather.
+                    pick = (u[:, j, None] >= cuts).sum(axis=1)
+                    np.copyto(current, pick, where=jump[:, j])
+                else:
+                    rows = np.flatnonzero(jump[:, j])
+                    if rows.size:
+                        current[rows] = (u[rows, j, None] >= cuts[rows]).sum(axis=1)
             if j:
                 z = np.where(jump[:, j], eps[:, j],
                              rho[current] * z + innovation[current] * eps[:, j])
             anc[:, col + j] = current
             hap[:, col + j] = z > thr[current, col + j]
         col += size
-    local =anc.reshape(n, 2, m)
+        del jump, u, eps
+    local = anc.reshape(n, 2, m)
     G = hap.reshape(n, 2, m)
     return (G if phased else G.sum(axis=1, dtype=np.int8)), local
 
@@ -317,7 +330,10 @@ def simulate_split_coalescent(
     that many diploids forms ``generations`` ago (before the split, i.e.
     ``generations < t``) as a pulse from the K populations in
     ``proportions``. Its local ancestry is the source population of each
-    haplotype's ancestor between the pulse and the split.
+    haplotype's ancestor between the pulse and the split. The single
+    split event must fit the installed msprime population limit, counting
+    both the K source populations and their ancestor. With admixture the
+    int8 local ancestry labels also require K <= 128.
 
     As in :func:`simulate_coalescent`, the segment grows until at least
     ``m`` SNPs have pooled minor-allele frequency above ``min_maf``; the
@@ -350,6 +366,8 @@ def simulate_split_coalescent(
         raise ValueError("admixed must be a nonnegative integer")
     admixed = int(admixed)
     if admixed:
+        if k > 128:
+            raise ValueError("at most 128 source populations for int8 local ancestry")
         alpha = np.asarray(proportions, dtype=float) if proportions is not None else None
         if (alpha is None or alpha.shape != (k,) or not np.isfinite(alpha).all()
                 or np.any(alpha < 0) or alpha.sum() <= 0):
@@ -383,10 +401,18 @@ def simulate_split_coalescent(
     seq_len = max(1e6, m / 1200 * 1e6)
     for _ in range(7):
         rep_seed = int(rng.integers(1, 2**31 - 1))
-        ts = msprime.sim_ancestry(
-            samples=samples, demography=demography, sequence_length=int(seq_len),
-            recombination_rate=recomb_rate, discrete_genome=False,
-            random_seed=rep_seed, record_provenance=False)
+        try:
+            ts = msprime.sim_ancestry(
+                samples=samples, demography=demography, sequence_length=int(seq_len),
+                recombination_rate=recomb_rate, discrete_genome=False,
+                random_seed=rep_seed, record_provenance=False)
+        except msprime._msprime.InputError as exc:
+            if "populations in one event" not in str(exc):
+                raise
+            raise ValueError(
+                f"simulate_split_coalescent needs one split event for {k} source populations "
+                f"and their ancestor. Reduce the number of sources. msprime reported {exc}"
+            ) from exc
         mts = msprime.sim_mutations(
             ts, rate=mut_rate, random_seed=_mutation_seed(rep_seed), discrete_genome=False,
             model=msprime.BinaryMutationModel())
@@ -514,16 +540,16 @@ def simulate_genome(
         length = seq_len if seq_len is not None else max(1e6, target / 1200 * 1e6)
         mut = mut_rate
         for _ in range(4):
-            Gc = simulate_by_mutation_rate(
+            Gc, _ = _coalescent_dosages(
                 n, length, recomb_rate=recomb_rate, mut_rate=mut, Ne=Ne,
-                min_maf=min_maf, seed=chrom_seed, backend=backend)
-            if Gc.shape[1] >= target:
+                min_maf=min_maf, seed=chrom_seed, backend=backend, target=(target, target))
+            if Gc.shape[1] == target:
                 break
             mut *= 1.6
-        if Gc.shape[1] < target:
+        else:
             raise RuntimeError("a chromosome produced too few common SNPs; "
                                "increase mut_rate, seq_len or Ne")
-        G[:, col:col + target] = Gc[:, :target]
+        G[:, col:col + target] = Gc
         del Gc
         blocks.append(np.arange(col, col + target))
         col += target
@@ -538,7 +564,7 @@ def simulate_meta_sumstats(
     *,
     seed: Seed = _default_stream(7),
     jitter: float = 0.0,
-    factors: Optional[Sequence[Optional[Sequence[np.ndarray]]]] = None,
+    factors: Optional[Iterable[Optional[Iterable[np.ndarray]]]] = None,
 ) -> dict:
     """Per-population GWAS marginal effects and their fixed-effect meta-analysis.
 
@@ -561,7 +587,7 @@ def simulate_meta_sumstats(
     ``w_k = n_k / sum_j n_j`` make inverse-variance, fixed-effect
     sample-size and beta-based weighting the same combination.
 
-    ``jitter`` and ``factors`` (one list per population, or ``None`` for a
+    ``jitter`` and ``factors`` (one iterable per population, or ``None`` for a
     population) choose each population's noise factor as in
     :func:`simulate_sumstats`. A supplied factor ``F`` gives marker ``j``
     the sampling variance ``q_j / n_j`` with ``q_j = (F F')_jj``, so the
@@ -583,8 +609,12 @@ def simulate_meta_sumstats(
     blocks = list(blocks)
     if len(blocks) != k:
         raise ValueError("blocks must hold one LD list per population")
-    if factors is not None and len(factors) != k:
-        raise ValueError("factors must hold one noise-factor list per population")
+    if factors is not None:
+        # The draw and its inverse-variance weight need the same factors,
+        # even when a population supplies a one-shot iterator.
+        factors = [None if fs is None else tuple(fs) for fs in factors]
+        if len(factors) != k:
+            raise ValueError("factors must hold one noise-factor list per population")
     # Test for a scalar without np.ndim, which would coerce a ragged mix of
     # scalar and per-variant sizes into an array and fail.
     if np.isscalar(n) or (isinstance(n, np.ndarray) and n.ndim == 0):
