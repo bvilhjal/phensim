@@ -335,7 +335,10 @@ Negative values and NaN are written as missing. Fractional dosages are
 rejected, because PLINK 1 stores hard calls. Variant IDs are
 `sim_<chr>_<pos>`, with `_2`, `_3`, ... added to repeated positions so every ID
 is unique. The FAM file uses family ID 0, unknown sex (0) and missing
-phenotype (-9).
+phenotype (-9). Use a nonzero sample ID and a position from 0 (unknown)
+through 2,147,483,646. Wait for `write_plink` to return before opening any
+of the three files. The [writer stages the set](technical.md#plink-output)
+and replaces the BED last.
 
 The BIM alleles are `A G`, and phensim's dosage counts `G`. PLINK, however,
 may choose a different counted allele when it loads the data. To score with

@@ -226,6 +226,12 @@ form is not a Gram matrix and is generally indefinite (with `m` not much
 larger than `n`, eigenvalues well below zero), so use `grm` as a
 trait-simulation kinship.
 
+The GRM and IBS calculations process columns in tiles. The default width
+is `max(1, 2**21 // n)` variants, so one float64 tile occupies at most
+16 MiB unless a single column exceeds that size. The returned matrix still
+requires $8n^2$ bytes. Use `iter_loco_kinships` to consume one chromosome
+at a time when the full set of matrices would be too large.
+
 ## Phenotype models
 
 `simulate_trait` builds $\text{liability} = u + q + e$.
@@ -235,7 +241,7 @@ the EMMAX-scaled GRM. With $Z$ the called-standardized genotypes, every
 column of $Z$ sums to zero. With $S = \sum_{ij} Z_{ij}^2$, the scaled GRM
 is therefore exactly
 
-$$K = \frac{n-1}{S} Z Z^\top + \frac{1}{n} J.$$
+$$K = \frac{n-1}{S} Z Z^\top + \frac{1}{n} J.\tag{1}$$
 
 It factors as $K = FF^\top$ with $F = [\sqrt{(n-1)/S}\,Z,\ \mathbf{1}/\sqrt{n}]$.
 So $u = \sigma(\sqrt{(n-1)/S}\,Zw + c/\sqrt{n})$ with $m+1$ standard
@@ -449,6 +455,13 @@ dosages, supply a two-column variant-ID/G file with
 `--keep-allele-order --recode A` instead counts the BIM's A allele and
 returns two minus the nonmissing input dosage.
 
+The writer checks metadata before staging the files in `<prefix>.plink-write`.
+It validates genotypes as it encodes each tile. Only after all three files
+are ready does it move any existing files aside and install FAM, BIM and
+BED in that order. On failure it tries to restore the originals. If recovery
+fails, keep the staging directory for its backups. The three replacements
+are separate operations. A concurrent reader can see an incomplete set.
+
 ## Test coverage
 
 Table 2. Main regression suites and the behavior they pin.
@@ -464,7 +477,8 @@ Table 2. Main regression suites and the behavior they pin.
 | `test_structured_ld.py`, `test_phenotype_edges.py` | within-population LD and divergence of structured genotypes; explicit environments; causal eligibility, the sign of the default structure axis, the binary threshold's small tail and a supplied kinship's scale |
 | `test_gaussian_individuals.py` | population moments of Gaussian individuals, including singular LD; the seeded draw order ppb relies on; `shake_ld` with supplied rectangular factors |
 | `test_hapnest.py` | identical draws across backends, batch sizes and output modes; the Gamma age filter against its closed form; phase and chromosome boundaries |
-| `test_memory_lean.py`, `test_normal_tails.py` | int8 msprime dosages and a trait draw that holds one float64 copy of the genotypes, bit-identical to the full-matrix computations; normal quantiles and p values against the standard library |
+| `test_memory_lean.py`, `test_normal_tails.py` | int8 msprime dosages, reference trait calculations and normal tails |
+| `test_pgen.py`, `test_pkin.py`, `test_pio.py` | seeded genotype draws, tiled kinship and trait calculations, memory bounds and PLINK recovery after write failures |
 
 ## Known limitations
 

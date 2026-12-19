@@ -17,8 +17,8 @@
 
 \title{\textbf{phensim}: genotype, phenotype and summary-statistic\\
 simulation for statistical genetics\\[0.4em]\large Technical report}
-\author{phensim: API and numerical contracts}
-\date{November 2026}
+\author{The phensim authors}
+\date{Version \PhVersion{} $\cdot$ 20 December 2026}
 
 \begin{document}
 \maketitle
@@ -35,12 +35,12 @@ recombination. We compare it with msprime over \PhCoalSeeds{} seeds using
 site counts, nucleotide diversity and LD decay. A matrix-free draw generates
 trait backgrounds from the scaled genomic relationship matrix used by the
 mixed model. The summary-statistic functions also reproduce the seeded
-draws of the sibling benchmark code they replace.
+draws of the sibling benchmarks in the parity tests.
 
 This report documents the models and numerical conventions and summarizes
 the validation measurements and their computational cost. Every table,
-figure and quoted measurement was regenerated with phensim \PhVersion{} at
-revision \texttt{\PhRevision}.
+figure and quoted measurement draws on the evidence snapshot at phensim
+\PhVersion{}, revision \texttt{\PhRevision}.
 \end{abstract}
 
 \vspace{0.3em}
@@ -94,12 +94,15 @@ io & \code{write_plink} \\
 \end{table}
 
 \begin{figure}[ht]\centering
-\includegraphics[width=\textwidth]{figures/ld_structure.pdf}
-\caption{Squared correlation between 120 consecutive SNPs in 1000
-simulated individuals. AR(1) blocks have smooth geometric decay and hard
-block edges. Founder haplotype copying produces patchy haplotype sharing.
-The coalescent produces recombination-driven, irregular LD whose block
-boundaries are not imposed.}\label{fig:ld}
+\includegraphics[width=136mm]{figures/ld_structure.pdf}
+\caption{Block models impose LD boundaries. \textbf{a}, AR(1) with
+latent correlation parameter $\rho=0.9$. \textbf{b}, founder haplotype
+copying. Both models use two 60-SNP blocks. \textbf{c}, the built-in
+coalescent gives irregular LD along the segment. Each panel shows
+blue shading for squared dosage correlations among 120 consecutive SNPs
+in one simulation of 1{,}000 diploids. Source matrices are in
+\texttt{figures/ld\_structure.npz}.}
+\label{fig:ld}
 \end{figure}
 
 \section{Genotype models}
@@ -110,22 +113,24 @@ frequency spectrum (Beta, uniform, rare or common). Each site's minor
 allele is the counted allele with probability $1/2$.
 
 \code{simulate_population_structure} draws base frequencies
-\[
+\begin{equation}
 p_j=\mathrm{clip}\big(\mathrm{maf}+N(0,0.05^2),\,0.05,\,0.95\big)
-\]
+\end{equation}
 and then, independently for each of $K$ populations, either the normal approximation
 $p_{jk}\sim N(p_j,F p_j(1-p_j))$ or the exact Balding--Nichols
 distribution~\cite{balding1995}
-\[
+\begin{equation}
 p_{jk}\sim\mathrm{Beta}\Big(\tfrac{p_j(1-F)}{F},\tfrac{(1-p_j)(1-F)}{F}\Big),
-\]
+\end{equation}
 clipped to $[0.01,0.99]$.
 
 \paragraph{AR(1) haplotype blocks.}
 Within a block of $k$ SNPs, each individual carries two latent haplotypes
 $z\sim N(0,C)$ with $C_{ij}=\rho^{|i-j|}$. A haplotype carries the allele
-at SNP $j$ when $z_j>\Phi^{-1}(1-f_j)$, so the allele frequency is exactly
-$f_j$; the dosage sums the two haplotypes. The default draws
+at SNP $j$ when $z_j>\Phi^{-1}(1-f_j)$, and the dosage sums the two
+haplotypes. The latent correlations decay geometrically with marker
+distance. Hard-call correlations also depend on allele frequencies.
+The default draws
 $z=L\varepsilon$ with $LL^\top=C+10^{-8}I$. This is the family's historical
 stream, which phensim reproduces bit for bit.
 The alternative recursion
@@ -159,9 +164,9 @@ instead of building a tree-sequence table collection.
 The simulation starts from $2n$ haploid lineages carrying $[0,L)$. With
 $k$ lineages, the next event occurs after an exponential waiting time at
 total rate
-\[
+\begin{equation}
 \lambda=\binom{k}{2}\frac{1}{2N_e}+r\sum_i\ell_i ,
-\]
+\end{equation}
 where $\ell_i$ is the distance between lineage $i$'s leftmost and
 rightmost ancestral positions. A recombining lineage is chosen in
 proportion to $\ell_i$ through a Fenwick tree~\cite{fenwick1994}, in
@@ -189,7 +194,7 @@ reproduces the same events, so a caller never sees a partial result. The
 ancestry seed is the caller's seed masked to 31 bits, and the mutation
 stream uses $(s\cdot2654435761)\bmod2^{31}$. The msprime backend likewise
 derives its mutation seed from the ancestry seed (a \code{SeedSequence}
-hash): reusing the ancestry seed, as releases through 1.0.3 did, couples
+hash). Reusing the ancestry seed, as the PyPI 1.0.1 release did, couples
 mutation placement to the coalescent times and inflated site counts on
 short nonrecombining segments. \code{simulate_by_mutation_rate}
 passes its seed to the backend and accepts $[1,2^{31})$, the range both
@@ -204,14 +209,18 @@ msprime~\cite{kelleher2016,baumdicker2022} is the reference implementation;
 phensim calls it on a continuous genome with the binary mutation model. We
 simulated $n=\PhCoalN$ diploids on \PhCoalKb\,kb with
 $N_e=10^4$ and $r=\mu=10^{-8}$, for \PhCoalSeeds{} seeds per backend.
+The comparison uses the public backend's mutation-seed derivation.
+We read the unfiltered sites and positions directly from msprime for
+the site counts and distance bins.
 
 Table~\ref{tab:coal} shows that site counts and nucleotide diversity agree
 with each other and with the neutral expectations
 $\E[S]=\theta\sum_{i<2n}1/i$ and $\E[\pi]=\theta$, where $\theta=4N_e\mu L$.
 Figure~\ref{fig:decay} shows the decay of $r^2$ with physical distance:
-in no distance bin do the backends differ by more than \PhCoalMaxZ{}
-standard errors. These comparisons cover selected summaries, not all properties of the
-sampler. The backends draw different events from the same model.
+the largest bin difference was about \PhCoalMaxZ{} combined standard
+errors, using the root sum of squared standard errors. These comparisons
+cover selected summaries of the different events the backends draw from
+the same model.
 
 \begin{table}[ht]\centering\small
 \caption{Coalescent backends, mean over \PhCoalSeeds{} seeds (standard
@@ -220,10 +229,14 @@ error).}\label{tab:coal}
 \end{table}
 
 \begin{figure}[ht]\centering
-\includegraphics[width=0.62\textwidth]{figures/ld_decay.pdf}
-\caption{Mean $r^2$ between common SNPs (MAF $\ge 0.05$) by physical
-distance, for the built-in engine and msprime with the same design as
-Table~\ref{tab:coal}. Bars are 95\% intervals over seeds.}\label{fig:decay}
+\includegraphics[width=89mm]{figures/ld_decay.pdf}
+\caption{Both backends show declining LD with physical distance.
+Points are mean within-replicate $r^2$ for common SNP pairs
+(minor-allele frequency $\ge 0.05$), averaged over \PhCoalSeeds{}
+simulations per backend (Table~\ref{tab:coal}). Vertical error bars span
+$\pm1.96$ standard errors across simulations. Filled circles show
+the built-in engine and open squares show msprime. Bin edges, plotted
+distances and summaries are in \texttt{evidence.json}.}\label{fig:decay}
 \end{figure}
 
 \section{Kinship}
@@ -234,9 +247,9 @@ element, then divide by the mean diagonal. Columns with no variation among
 called dosages contribute zero, including fractional constants for which
 centering alone would leave roundoff.
 
-Leave-one-chromosome-out matrices subtract each chromosome's Gram from the
-full Gram under the same global standardization, so they are exact rather
-than re-estimated. \code{windowed_kinships} splits the Gram the same way
+Leave-one-chromosome-out matrices subtract each chromosome's raw Gram
+from $ZZ^\top$, divide by the remaining SNP count, and apply EMMAX
+scaling if requested. \code{windowed_kinships} splits the Gram the same way
 into a local window and its complement. \code{ibs_kinship} is the per-pair
 fraction of identical called genotypes, computed with one-hot GEMMs, and
 accepts hard calls only. Its EMMAX-scaled form is not a Gram matrix and is
@@ -256,10 +269,10 @@ rescaled so that the in-sample $\Var(q)$ equals its target exactly.
 Let $Z$ be the called-standardized genotypes, whose columns sum to zero,
 and let $S=\sum_{ij}Z_{ij}^2$. The EMMAX-scaled GRM equals
 $K=\frac{n-1}{S}ZZ^\top+\frac1nJ$. Hence
-\[
+\begin{equation}
 u=\sigma_u\Big(\sqrt{\tfrac{n-1}{S}}\,Zw+\tfrac{c}{\sqrt n}\Big),
 \qquad w\sim N(0,I_m),\ c\sim N(0,1),
-\]
+\end{equation}
 has covariance exactly $\sigma_u^2K$.
 \end{proposition}
 \begin{proof}
@@ -269,8 +282,10 @@ $-S/(mn(n-1))$. After subtracting it, the mean diagonal is $S/(m(n-1))$,
 and dividing by it gives the stated $K$. The factor
 $F=[\sqrt{(n-1)/S}\,Z,\ \mathbf1/\sqrt n]$ satisfies $FF^\top=K$.
 \end{proof}
-The draw therefore needs $m+1$ normals and one matrix--vector product,
-with no $n\times n$ matrix and no eigendecomposition. Its in-sample
+The draw uses $m+1$ normals and accumulates the matrix--vector product
+in variant tiles. This avoids forming $K$ or storing the full standardized
+matrix. Tile width can affect rounding while preserving the random
+innovations and the target covariance. Its in-sample
 variance has expectation $\sigma_u^2(1-1/n)$, because $\mathbf1^\top
 K\mathbf1=n$. A supplied $K$ is drawn through its eigendecomposition
 instead. Negative eigenvalues beyond roundoff are set to zero with a
@@ -316,11 +331,11 @@ genetic shares of liability variance.}\label{tab:pheno}
 \paragraph{The RSS model.}
 With standardized effects $\beta$ and block-diagonal population LD $R$,
 marginal GWAS effects are drawn as~\cite{zhu2017}
-\[
-\hat\beta=R\beta+\varepsilon,\qquad\varepsilon\sim N(0,R/n),
-\]
-or $N(0,DRD)$ with $D_{jj}=n_j^{-1/2}$ for per-variant sample sizes. Each
-block contributes $\varepsilon=Fz/\sqrt n$ with $z\sim N(0,I_r)$. The
+\begin{equation}\label{eq:rss}
+\hat\beta=R\beta+\varepsilon,\qquad
+\varepsilon=DFz,\qquad D_{jj}=n_j^{-1/2},\qquad z\sim N(0,I_r).
+\end{equation}
+With scalar $n$ and the default factor, $\varepsilon\sim N(0,R/n)$. The
 factor $F$ is chosen per call:
 \begin{itemize}
 \item by default, the exact factor of $R$: Cholesky, or $V\Lambda^{1/2}$
@@ -329,8 +344,12 @@ factor $F$ is chosen per call:
 \item with \code{factors}, matrices supplied by the caller, for example an
   eigenvalue-clipped root of thresholded LD, which need not be PSD.
 \end{itemize}
-The signal always uses $R$. \code{prepare_blocks} validates and factors
-the blocks once into a read-only snapshot that every consumer accepts.
+The signal always uses $R$. Nonzero jitter and supplied factors are
+mutually exclusive. \code{prepare_blocks} validates and factors the
+blocks once into a read-only snapshot. It preserves float32 LD storage
+and computes factors in float64. Preparing with positive \code{jitter}
+also caches those factors for draws that request the same value.
+Omitting jitter still selects the unperturbed model.
 
 \paragraph{Effects.}
 \code{simulate_effects} draws a sparse, polygenic, equal-magnitude or
@@ -351,27 +370,35 @@ correlation realized under the LD.
 
 \paragraph{Two studies and reference panels.}
 \code{simulate_sumstats_pair} draws $z_a$ and then $z_b$ per block and
-sets $\varepsilon_b=F(\rho z_a+\sqrt{1-\rho^2}z_b)/\sqrt{n_b}$, which gives
-cross-covariance $\rho R/\sqrt{n_an_b}$. Here $\rho$ is the
-sampling-noise correlation, not the fraction of overlapping participants.
+sets $\varepsilon_b=D_bF(\rho z_a+\sqrt{1-\rho^2}z_b)$. Its
+cross-covariance is $\rho D_a FF^\top D_b$, using the sample-size matrices
+from Eq.~\ref{eq:rss}. $FF^\top$ equals $R$ by default, $R+\epsilon I$ with
+jitter, or the covariance set by the supplied factor. Here $\rho$ is the
+sampling-noise correlation.
 
 \code{shake_ld} simulates a reference panel: it draws $X=ZF^\top$ with
 $n_{\mathrm{ref}}$ rows, standardizes the columns, and returns
 $(1-s)X^\top X/n_{\mathrm{ref}}+sI$. An optional chunked path accumulates
 the same draws with the stable one-pass update of Chan et
-al.~\cite{chan1983}, bounding memory at $O(\mathrm{chunk}\cdot k+k^2)$.
+al.~\cite{chan1983}. For a $k\times r$ factor, workspace beyond that
+factor is $O(\mathrm{chunk}\,(k+r)+k^2)$.
 
 \paragraph{Individual-level GWAS.}
 \code{gwas_scan} fits each variant on its called samples. It reports the
 Pearson correlation $r$, the standard error $\sqrt{(1-r^2)/(n-2)}$, the OLS
-$t$ statistic and a normal $p$-value. A variant whose called genotypes or
-called phenotypes are constant, tested exactly, returns NaN instead of a
-roundoff statistic.
+$t$ statistic and a normal $p$-value. The full phenotype vector must be
+finite and nonconstant, with at least three samples. A variant with fewer
+than three calls or with constant called genotypes or phenotypes returns
+NaN. Perfect fits give zero standard error, signed infinite $t$ and
+$p=0$.
 
 \paragraph{Validation tolerances.}
-Blocks must tile the variants and be finite, symmetric, unit-diagonal,
-bounded in $[-1,1]$ and PSD. Validation runs in tiles of 256 rows, so
-genome-wide LD is never assembled. Tolerances follow the input precision:
+Blocks must tile the variants and be finite, symmetric, unit-diagonal and
+bounded in $[-1,1]$. Entrywise checks run in row tiles. Default consumers
+factor each full block and require PSD. With jitter the matrix to factor
+is $R+\epsilon I$, which must be positive definite. The supplied-factor
+path for summary-statistic draws accepts indefinite signal LD. Tolerances
+follow the input precision:
 the relative tolerance is $\max(10^{-7},4\epsilon)$, and negative
 eigenvalues are clipped up to
 $k\max(64\,\epsilon_{64}\max(1,\lambda_{\max}),\epsilon_{\mathrm{in}})$.
@@ -382,15 +409,16 @@ Table~\ref{tab:ss} confirms each property against its theoretical
 expectation. The empirical noise covariance matches $R/n$ to the error
 expected of a Wishart estimate. Panel noise matches the large-sample
 standard deviation of a sample correlation,
-$(1-\rho^2)/\sqrt{n_{\mathrm{ref}}}$. Null scans are calibrated: mean
-$\lambda_{\mathrm{GC}}=\PhLambda$ (SD \PhLambdaSd{}) over 40 null
-traits with 5\% missing calls. $\lambda_{\mathrm{GC}}$ describes the bulk of
-the distribution, not the far tail. The $p$-values use the normal
+$(1-\rho^2)/\sqrt{n_{\mathrm{ref}}}$. Over 40 null traits with 5\% missing
+calls, mean $\lambda_{\mathrm{GC}}$ was \PhLambda{} (SD \PhLambdaSd{}).
+This statistic describes the centre of the null distribution. The $p$-values use the normal
 approximation to the OLS $t$ statistic, which is anticonservative in small
-samples: under Gaussian errors with 200 called samples, a nominal
-$5\times10^{-8}$ test rejects with probability $1.5\times10^{-7}$
-($6.3\times10^{-8}$ at 1{,}000). For exact tails, refer \code{z} to Student's
-$t$ on $n_{\mathrm{called}}-2$ degrees of freedom.
+samples. Under Gaussian errors, the normal cutoff at nominal
+$\PhTailNominal{}$ rejects with probability $\PhTailShort{}$ at
+\PhTailNShort{} called samples and $\PhTailLong{}$ at
+\PhTailNLong{}. These probabilities are two-sided Student $t$ tails
+at the normal cutoff. For exact tails, read the degrees of freedom
+$n_{\mathrm{called}}-2$ from the call count.
 
 \begin{table}[ht]\centering\small
 \caption{Summary-statistic layer: properties versus expectation.}\label{tab:ss}
@@ -416,9 +444,9 @@ founder couples. Each couple has two to four children, and remarriage
 produces half-siblings. \code{kinship_from_pedigree} orders individuals
 parents first and fills the additive relationship matrix with Henderson's
 tabular recursion~\cite{henderson1976}:
-\[
+\begin{equation}
 A_{kj}=\tfrac12(A_{s_kj}+A_{d_kj}),\qquad A_{kk}=1+\tfrac12A_{s_kd_k},
-\]
+\end{equation}
 where unknown parents contribute zero. The cost is $O(n^2)$, and the result
 is exactly symmetric and includes inbreeding.
 
@@ -441,27 +469,34 @@ generation assignments.
 coded 00, 10 and 11 for zero, one and two copies of BIM allele~2, with 01
 for missing, packed four samples per byte. Variant identifiers are
 \code{sim_<chr>_<pos>}, with \code{_2}, \code{_3}, \ldots{} appended at
-repeated positions so that every identifier is unique. Every genotype and
-metadata check, including unique and printable sample identifiers, PLINK
-chromosome codes and integral positions, completes before any file is
-opened.
+repeated positions. The writer checks metadata first, then validates
+genotypes in tiles while staging the files. It installs the BED last
+and attempts to restore prior files on failure. Since the three renames
+are separate, readers should wait for the writer to finish.
 
 \section{Performance}
 Table~\ref{tab:time} gives indicative single-thread costs measured on a
-shared machine (\PhMachine, load average \PhLoad). Both absolute timings
-and relative costs may differ on other systems.
+shared machine (\PhMachine, load average \PhLoad). These measurements
+compare calls within one version. Both timing and relative cost depend
+on the machine and workload.
 \begin{itemize}
 \item At this size the msprime backend is somewhat faster than the
   built-in engine. The built-in engine's value is that it has no compiled
   dependency and writes genotypes directly.
-\item The matrix-free trait draw is about \PhTraitSpeedup{} times faster
-  than drawing through a supplied $K$. The gap widens with $n$, because the
-  eigendecomposition costs $O(n^3)$ while the matrix-free draw costs $O(nm)$.
-\item Prepared LD blocks remove the per-call validation and factorization,
-  which dominate repeated summary-statistic draws.
-\item The AR(1) recursion is not faster at a block size of 200; it
-  matters for very large blocks and exact $\rho=\pm1$.
+\item For $n=3000$ and $m=5000$, drawing through a supplied $K$ took
+  about \PhTraitSpeedup{} times as long as the matrix-free path, using
+  unrounded medians. Eigendecomposition costs $O(n^3)$ and the
+  matrix-free product costs $O(nm)$.
+\item The prepared LD timing excludes one-time validation and factorization.
+  This cost can be shared across repeated draws.
+\item At 200 variants per block, Cholesky was faster than the AR(1)
+  recursion. The recursion also handles exact $\rho=\pm1$.
 \end{itemize}
+
+For GRM, IBS and the default matrix-free background, a genotype tile
+contains $\max(1,\lfloor 2^{21}/n\rfloor)$ variants. One float64 tile
+takes at most 16 MiB unless a single column exceeds that limit.
+The returned dense kinship matrix still needs $8n^2$ bytes.
 
 \begin{table}[ht]\centering\small
 \caption{Indicative wall-clock cost, median of three runs after a warm-up,
@@ -471,15 +506,24 @@ BLAS pinned to one thread.}\label{tab:time}
 
 \section{Reproducibility and integration}
 \paragraph{Seeds.}
-Seeds are integers, \code{None}, or NumPy \code{Generator}s. A
-\code{Generator} continues its stream, so composed simulations remain
-reproducible. One integer passed to two functions restarts the same stream:
-with dense effects and identity LD, \code{simulate_effects} and
-\code{simulate_sumstats} then draw the same normal vector, and the GWAS
-noise is parallel to the truth. In the summary-statistic layer an omitted
-seed is therefore a fixed stream of each function's own; through 1.0.3
-all were 0. \code{simulate_by_mutation_rate} and \code{simulate_genome}
-take integer seeds only, because the seed identifies the genealogy.
+The summary-statistic functions accept integers, NumPy Generators,
+\code{SeedSequence} objects and \code{None}. Omit the seed for a reproducible
+stream keyed to the function, or pass \code{None} for fresh entropy.
+Reusing an integer or \code{SeedSequence} restarts its stream. With dense
+effects and identity LD, the GWAS noise can then be parallel to the
+effects. Compose the calls with one advancing Generator, distinct integers
+or distinct spawned seed sequences.
+
+Version 1.1.0 also assigns distinct default streams to
+independent and structured genotypes, AR(1) and founder blocks, block
+sizes, drift, discrete populations, admixture mosaics and HAPNEST.
+Use \code{seed=0} for those nine functions to replay their previous
+defaults. Pedigree draws use fresh entropy by default.
+
+\code{simulate_by_mutation_rate} accepts integer seeds in $[1,2^{31})$,
+and \code{simulate_genome} accepts nonnegative integers satisfying
+$(\mathrm{seed}+1)n_{\mathrm{chromosomes}}\le2^{31}-1$. Both accept
+\code{None} for fresh entropy.
 
 \paragraph{Population, genome and reference-based models.}
 \code{drift_frequencies} draws per-population Balding--Nichols or normal
@@ -507,40 +551,39 @@ revision \texttt{\PhRevision}, with NumPy \PhNumpy, Numba \PhNumba,
 msprime \PhMsprime{} and Python \PhPython.
 
 \paragraph{Sibling caches.}
-Sibling repositories bind their caches to phensim's source:
-\begin{itemize}
-\item bipred tags cached coalescent segments with a hash of the coalescent,
-  genotype and JIT modules, plus a hand-bumped msprime tag;
-\item gwfm fingerprints the same files in its simulation cache;
-\item ldpred3 records a hash of every phensim module in its run archives.
-\end{itemize}
-New features that do not touch genotypes therefore live outside those
-modules. As a further consequence, a change to the coalescent or to the
-msprime call invalidates downstream caches. Only some of these caches are
-keyed automatically: in ldpred3, a cache version must be bumped by hand.
+bipred hashes the coalescent, genotype and JIT modules for the built-in
+backend. For msprime it maps reviewed draw functions to a protocol tag.
+The separate mutation seed requires \code{msprime-v3}. Changes confined
+to the built-in filtering path preserve that protocol. GWFM fingerprints
+the simulator sources, and LDpred3 records source hashes in run archives.
+Record the backend, version and seeds when reusing simulated data.
 
 \section{Limitations}
 \begin{itemize}
 \item The built-in coalescent models one constant-size population.
   The msprime split API adds a simultaneous split and an optional admixture
   pulse; use msprime directly for other demography, migration or selection.
-\item Block models have no LD across block boundaries.
+\item Source block models impose zero population LD across block
+  boundaries. Admixed tracts can carry admixture LD across those edges.
 \item The prevalence target is exact only for Gaussian liabilities.
 \item The RSS oracle assumes a single homogeneous sample.
 \item Age-of-onset, follow-up and censoring models remain in ltpred and
   aadgen. The exact LD of the AR(1) threshold model is not implemented here.
 \end{itemize}
 
+\clearpage
 \section*{Reproducing this report}
+Install phensim with the \code{fast} and \code{msprime} extras, plus
+Matplotlib and SciPy, to regenerate the evidence. Run from the checkout root.
 \begin{verbatim}
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   VECLIB_MAXIMUM_THREADS=1 python report/make_evidence.py
 cd report && tectonic phensim_report.tex
 \end{verbatim}
-The evidence script is fully seeded. It regenerates every table, figure and
-quoted measurement, and took \PhSeconds\,s on the recording machine for the
-saved snapshot. Running it now replaces that snapshot with measurements of
-the current checkout; compiling the TeX alone preserves the saved evidence.
+The evidence script regenerates the data tables, figures, source data and
+the quoted measurements. It took \PhSeconds\,s for the saved snapshot.
+Regeneration replaces the snapshot with evidence from the current checkout.
+Compile the TeX alone to use the saved evidence.
 
 \begin{thebibliography}{99}\small
 \bibitem{balding1995} D.~J.~Balding and R.~A.~Nichols. A method for quantifying differentiation between populations at multi-allelic loci and its implications for investigating identity and paternity. \emph{Genetica} 96:3--12, 1995.

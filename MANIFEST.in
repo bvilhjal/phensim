@@ -1,0 +1,5 @@
+include CHANGELOG.md
+include docs/guide.md docs/technical.md docs/hapnest.md
+include report/phensim_report.tex report/phensim_report.pdf report/make_evidence.py report/evidence.json
+include report/figures/ld_decay.pdf report/figures/ld_structure.pdf report/figures/ld_structure.npz
+include report/tables/*.tex

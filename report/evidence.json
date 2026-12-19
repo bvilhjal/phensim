@@ -22,10 +22,10 @@
   },
   "prevalence_0.05": 0.0487,
   "prevalence_0.2": 0.20083333333333334,
-  "rg_0.0": -0.02276705677368687,
+  "rg_0.0": -0.022767056773686883,
   "rg_0.5": 0.47964190697981496,
   "rg_0.9": 0.8975200935561451,
-  "gxe_interaction": 0.19851041128231134
+  "gxe_interaction": 0.1985104112823113
  },
  "sumstats": {
   "effects_h2_error": 1.1102230246251565e-16,
@@ -37,9 +37,20 @@
   "shake_rmse_500": 0.04486347984363956,
   "shake_rmse_2500": 0.019717654420358093,
   "gwas_lambda_gc": {
-   "mean": 1.0019444811383609,
-   "sd": 0.06073617766031089,
-   "mean_z2": 0.9979790797715851
+   "mean": 1.0019444811383604,
+   "sd": 0.06073617766030833,
+   "mean_z2": 0.9979790797715843
+  },
+  "gwas_normal_tail": {
+   "nominal_alpha": 5e-08,
+   "n_called": [
+    200,
+    1000
+   ],
+   "rejection_probability": [
+    1.4776295410592419e-07,
+    6.301770045484719e-08
+   ]
   }
  },
  "pedigree": {
@@ -87,30 +98,30 @@
    ]
   },
   "msprime": {
-   "sites": 477.46666666666664,
-   "sites_se": 5.785779899213726,
-   "diversity": 82.08502166666666,
-   "diversity_se": 1.8343442783719424,
+   "sites": 480.23333333333335,
+   "sites_se": 5.657602622396715,
+   "diversity": 82.04722666666666,
+   "diversity_se": 1.6984219984690274,
    "r2": [
-    0.3272083607916987,
-    0.23601117859759085,
-    0.16930335591722853,
-    0.11525620010728108,
-    0.06876199257425178,
-    0.043612799500127926,
-    0.029333248063999107
+    0.31638561230442735,
+    0.23392764089474413,
+    0.16600549297468892,
+    0.11250671861929003,
+    0.06840937624540036,
+    0.04283085662672208,
+    0.02919700083374494
    ],
    "r2_se": [
-    0.008819252899208659,
-    0.005438358050861496,
-    0.004432491898154029,
-    0.0033848359949515162,
-    0.0018154471959472192,
-    0.0013928908454456307,
-    0.0013013347777291616
+    0.00894894938516472,
+    0.006806183309482828,
+    0.004662250923295089,
+    0.0028745168194888975,
+    0.001958172552985287,
+    0.0013826278249118194,
+    0.0013275683378577
    ]
   },
-  "r2_max_abs_z": 1.5507153673126324,
+  "r2_max_abs_z": 2.2180317531599676,
   "bins": [
    0,
    2000,
@@ -121,38 +132,66 @@
    100000,
    200000
   ],
+  "distance_kb": [
+   1.0,
+   3.1622776601683795,
+   7.071067811865475,
+   14.14213562373095,
+   31.622776601683793,
+   70.71067811865476,
+   141.4213562373095
+  ],
+  "interval_se_multiplier": 1.96,
   "design": {
    "n": 100,
    "L": 200000,
    "seeds": 30,
    "Ne": 10000,
    "recomb_rate": 1e-08,
-   "mut_rate": 1e-08
+   "mut_rate": 1e-08,
+   "msprime_mutation_seeding": "phensim.genotypes._mutation_seed"
   }
  },
+ "ld_structure": {
+  "n": 1000,
+  "variants": 120,
+  "panels": {
+   "a": "AR(1) blocks",
+   "b": "Founder blocks",
+   "c": "Coalescent"
+  },
+  "seeds": [
+   1,
+   2,
+   3
+  ],
+  "source_data": "figures/ld_structure.npz"
+ },
  "timings": {
-  "simulate\\_coalescent, $n=1000$, $m=10^4$, built-in": 0.6329382080002688,
-  "simulate\\_coalescent, $n=1000$, $m=10^4$, msprime": 0.5186464170110412,
-  "simulate\\_ar1\\_blocks, $n=5000$, $m=2\\times10^4$, Cholesky": 1.6789147090166807,
-  "simulate\\_ar1\\_blocks, $n=5000$, $m=2\\times10^4$, scan": 2.2707400420331396,
-  "simulate\\_trait, $n=3000$, $m=5000$, $K$ omitted (matrix-free)": 0.10068891599075869,
-  "simulate\\_trait, $n=3000$, $m=5000$, $K$ supplied (eigh)": 2.748906792025082,
-  "grm, $n=3000$, $m=5000$": 0.2630829170229845,
-  "simulate\\_sumstats, $m=5\\times10^4$ (250 blocks of 200), raw blocks": 0.16416845796629786,
-  "simulate\\_sumstats, same, prepared blocks": 0.0065753330127336085,
-  "shake\\_ld, same, $n_{\\mathrm{ref}}=500$": 0.2670020420337096
+  "simulate\\_coalescent, $n=1000$, $m=10^4$, built-in": 0.6119994999608025,
+  "simulate\\_coalescent, $n=1000$, $m=10^4$, msprime": 0.5211300830123946,
+  "simulate\\_ar1\\_blocks, $n=5000$, $m=2\\times10^4$, Cholesky": 1.588890083017759,
+  "simulate\\_ar1\\_blocks, $n=5000$, $m=2\\times10^4$, scan": 2.355017624911852,
+  "simulate\\_trait, $n=3000$, $m=5000$, $K$ omitted (matrix-free)": 0.07636191695928574,
+  "simulate\\_trait, $n=3000$, $m=5000$, $K$ supplied (eigh)": 3.4691637499490753,
+  "grm, $n=3000$, $m=5000$": 0.3796998750185594,
+  "simulate\\_sumstats, $m=5\\times10^4$ (250 blocks of 200), raw blocks": 0.06156641698908061,
+  "simulate\\_sumstats, same, prepared blocks": 0.00720220897346735,
+  "shake\\_ld, same, $n_{\\mathrm{ref}}=500$": 0.2787959170527756
  },
  "provenance": {
-  "phensim": "1.0.3",
-  "revision": "7734852",
+  "phensim": "1.1.0",
+  "revision": "59e74a4",
   "phensim_dirty": false,
   "numpy": "2.4.6",
   "numba": "0.66.0",
   "msprime": "1.4.2",
   "python": "3.14.6",
+  "matplotlib": "3.11.1",
+  "scipy": "1.18.0",
   "machine": "Darwin arm64",
-  "load_average": 4.00244140625,
-  "seconds": 65.7,
+  "load_average": 13.38134765625,
+  "seconds": 79.7,
   "thread_env": {
    "OPENBLAS_NUM_THREADS": "1",
    "OMP_NUM_THREADS": "1",
