@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- `simulate_mixture_effects` draws effects from a variance mixture with its own
+  component probabilities for each variant, for example from an annotation.
+- `simulate_lowrank_ld` and `simulate_lowrank_sumstats` simulate GWAS effects
+  under compact int8 low-rank LD. This code came from ldpred3-gwfm.
+
 ## [1.1.0] - 2026-12-20
 
 Results can change when seeds are omitted, when msprime draws mutations

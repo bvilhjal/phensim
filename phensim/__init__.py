@@ -1,6 +1,6 @@
 """phensim: genotype and phenotype simulators for genetic studies."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "simulate_independent",
@@ -35,6 +35,10 @@ __all__ = [
     "simulate_gaussian_individuals",
     "gwas_scan",
     "shake_ld",
+    "simulate_mixture_effects",
+    "simulate_lowrank_ld",
+    "simulate_lowrank_sumstats",
+    "LowRankBlock",
     "simulate_pedigree",
     "pedigree_birth_times",
     "kinship_from_pedigree",
@@ -82,6 +86,10 @@ _MAP = {
     "simulate_gaussian_individuals": ("phensim.sumstats", "simulate_gaussian_individuals"),
     "gwas_scan": ("phensim.sumstats", "gwas_scan"),
     "shake_ld": ("phensim.sumstats", "shake_ld"),
+    "simulate_mixture_effects": ("phensim.mixture", "simulate_mixture_effects"),
+    "simulate_lowrank_ld": ("phensim.mixture", "simulate_lowrank_ld"),
+    "simulate_lowrank_sumstats": ("phensim.mixture", "simulate_lowrank_sumstats"),
+    "LowRankBlock": ("phensim.mixture", "LowRankBlock"),
     "simulate_pedigree": ("phensim.pedigree", "simulate_pedigree"),
     "pedigree_birth_times": ("phensim.pedigree", "pedigree_birth_times"),
     "kinship_from_pedigree": ("phensim.pedigree", "kinship_from_pedigree"),

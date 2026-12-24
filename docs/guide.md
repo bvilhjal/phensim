@@ -9,7 +9,7 @@ behind each model are in [technical.md](technical.md), and the measured
 validation is in the [technical report](../report/phensim_report.pdf).
 
 Use the [source installation](../README.md#install) for this guide.
-The examples use version 1.1.0. PyPI 1.0.1 predates the fix that separates
+The examples use version 1.2.0. PyPI 1.0.1 predates the fix that separates
 the default streams for effects and GWAS noise.
 
 ```sh
@@ -38,6 +38,8 @@ Table 1. Simulation tasks, public entrypoints and returned truth.
 | Case/control traits | `simulate_binary_trait`, `ascertain_case_control` | liability and case status; sampled indices |
 | Confounding, GxE, two traits | `simulate_confounded_trait`, `simulate_gxe_trait`, `simulate_correlated_traits` | structure axis; interaction terms; `g_a`, `g_b` |
 | GWAS summary statistics | `simulate_effects`, `simulate_effects_pair`, `simulate_sumstats`, `simulate_sumstats_pair`, `gwas_scan` | effects with `beta' R beta = h2`; realized `genetic_correlation` |
+| Annotated or mixture effects | `simulate_mixture_effects` | `(beta, component)` |
+| Compact low-rank LD | `simulate_lowrank_ld`, `simulate_lowrank_sumstats` | int8 factors; `R beta + N(0, R/n)` without forming `R` |
 | Reference-panel LD | `shake_ld`, `prepare_blocks` | finite-panel noisy LD; validated, factored LD |
 | Families | `simulate_pedigree`, `pedigree_birth_times`, `kinship_from_pedigree`, `mendelian_draw` | relationship matrix A; genetic values ~ N(0, A) |
 | Kinship | `grm`, `ibs_kinship`, `loco_kinships`, `iter_loco_kinships`, `windowed_kinships` | — |
@@ -296,6 +298,20 @@ on the standardized scale.
 
 `gwas_scan(G, y)` runs a marginal GWAS on individual-level data. It handles
 missing calls per variant and returns NaN for untestable variants.
+
+`simulate_mixture_effects` draws effects from a variance mixture in which each
+variant has its own component probabilities, so an annotation can make some
+variants more likely to be causal. Low-rank LD keeps large panels small: a
+million variants at rank 8 take 12 MB.
+
+```python
+x = np.random.default_rng(1).standard_normal(100_000)          # an annotation
+causal = 1 / (1 + np.exp(4 - 1.5 * x))
+beta, component = phensim.simulate_mixture_effects(
+    np.column_stack((1 - causal, causal)), variances=[0, 0.004], seed=2)
+lowrank = phensim.simulate_lowrank_ld(100_000, block_size=500, rank=16, seed=3)
+bhat = phensim.simulate_lowrank_sumstats(beta, lowrank, n=50_000, seed=4)
+```
 
 The two routes differ in what they assume. `simulate_sumstats` treats `R`
 as the LD of the GWAS cohort itself, so a method that is given the same `R`

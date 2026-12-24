@@ -74,6 +74,7 @@ Table 1. Modules and their main functions.
 | `phensim.ancestry` | several populations, admixture with local ancestry, a genome of independent chromosomes, multi-ancestry meta-analysis | `drift_frequencies`, `simulate_populations`, `simulate_admixed`, `simulate_split_coalescent`, `simulate_genome`, `simulate_meta_sumstats` |
 | `phensim.phenotypes` | quantitative and case/control traits, confounding, gene–environment interaction, two correlated traits, case/control sampling | `simulate_trait`, `simulate_binary_trait`, `simulate_confounded_trait`, `simulate_gxe_trait`, `simulate_correlated_traits`, `ascertain_case_control`, `h2_liability` |
 | `phensim.sumstats` | effects and GWAS summary statistics under block LD, reference-panel LD noise, marginal GWAS | `simulate_effects`, `simulate_effects_pair`, `simulate_sumstats`, `simulate_sumstats_pair`, `shake_ld`, `gwas_scan` |
+| `phensim.mixture` | effects from a variance mixture with per-variant probabilities, compact low-rank LD | `simulate_mixture_effects`, `simulate_lowrank_ld`, `simulate_lowrank_sumstats` |
 | `phensim.pedigree` | multi-generation pedigrees, their relationship matrix and genetic values | `simulate_pedigree`, `kinship_from_pedigree`, `mendelian_draw`, `pedigree_birth_times` |
 | `phensim.kinship` | genomic relationship matrices, including leave-one-chromosome-out | `grm`, `ibs_kinship`, `loco_kinships`, `windowed_kinships` |
 | `phensim.io` | PLINK 1 binary files for external tools | `write_plink` |
